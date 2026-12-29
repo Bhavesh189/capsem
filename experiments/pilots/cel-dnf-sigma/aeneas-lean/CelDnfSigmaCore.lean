@@ -21,17 +21,17 @@ set_option maxRecDepth 2048
 namespace cel_dnf_sigma_core
 
 /-- [cel_dnf_sigma_core::MAX_COMPILED_CLAUSES]
-    Source: 'src/lib.rs', lines 11:0-11:45
+    Source: 'src/lib.rs', lines 25:0-25:45
     Visibility: public -/
 @[global_simps, irreducible] def MAX_COMPILED_CLAUSES : Std.Usize := 1024#usize
 
 /-- [cel_dnf_sigma_core::MAX_COMPILED_ATOMS]
-    Source: 'src/lib.rs', lines 14:0-14:44
+    Source: 'src/lib.rs', lines 28:0-28:44
     Visibility: public -/
 @[global_simps, irreducible] def MAX_COMPILED_ATOMS : Std.Usize := 16384#usize
 
 /-- [cel_dnf_sigma_core::saturating_mul_usize]:
-    Source: 'src/lib.rs', lines 19:0-27:1
+    Source: 'src/lib.rs', lines 33:0-41:1
     Visibility: public -/
 def saturating_mul_usize
   (a : Std.Usize) (b : Std.Usize) : Result Std.Usize := do
@@ -44,21 +44,21 @@ def saturating_mul_usize
     else a * b
 
 /-- [cel_dnf_sigma_core::ComplexityError]
-    Source: 'src/lib.rs', lines 30:0-32:1
+    Source: 'src/lib.rs', lines 44:0-46:1
     Visibility: public -/
 @[discriminant isize]
 inductive ComplexityError where
 | TooComplex : ComplexityError
 
 /-- [cel_dnf_sigma_core::DnfCounts]
-    Source: 'src/lib.rs', lines 35:0-38:1
+    Source: 'src/lib.rs', lines 49:0-52:1
     Visibility: public -/
 structure DnfCounts where
   clauses : Std.Usize
   atoms : Std.Usize
 
 /-- [cel_dnf_sigma_core::check_complexity]:
-    Source: 'src/lib.rs', lines 41:0-47:1
+    Source: 'src/lib.rs', lines 55:0-61:1
     Visibility: public -/
 def check_complexity
   (clauses : Std.Usize) (atoms : Std.Usize) :
@@ -72,7 +72,7 @@ def check_complexity
     else ok (core.result.Result.Ok ())
 
 /-- [cel_dnf_sigma_core::check_disjoin_complexity]:
-    Source: 'src/lib.rs', lines 50:0-58:1
+    Source: 'src/lib.rs', lines 64:0-72:1
     Visibility: public -/
 def check_disjoin_complexity
   (lhs : DnfCounts) (rhs : DnfCounts) :
@@ -91,7 +91,7 @@ def check_disjoin_complexity
       DnfCounts (core.convert.FromSame ComplexityError) residual
 
 /-- [cel_dnf_sigma_core::check_conjoin_complexity]:
-    Source: 'src/lib.rs', lines 61:0-71:1
+    Source: 'src/lib.rs', lines 75:0-85:1
     Visibility: public -/
 def check_conjoin_complexity
   (lhs : DnfCounts) (rhs : DnfCounts) :
@@ -111,7 +111,7 @@ def check_conjoin_complexity
       DnfCounts (core.convert.FromSame ComplexityError) residual
 
 /-- [cel_dnf_sigma_core::check_push_atom_complexity]:
-    Source: 'src/lib.rs', lines 74:0-81:1
+    Source: 'src/lib.rs', lines 88:0-95:1
     Visibility: public -/
 def check_push_atom_complexity
   (cur : DnfCounts) :
@@ -128,7 +128,7 @@ def check_push_atom_complexity
       DnfCounts (core.convert.FromSame ComplexityError) residual
 
 /-- [cel_dnf_sigma_core::PolicyVal]
-    Source: 'src/lib.rs', lines 86:0-93:1
+    Source: 'src/lib.rs', lines 100:0-107:1
     Visibility: public -/
 @[discriminant isize]
 inductive PolicyVal where
@@ -137,7 +137,7 @@ inductive PolicyVal where
 | StrId : Std.U32 → PolicyVal
 
 /-- [cel_dnf_sigma_core::{cel_dnf_sigma_core::PolicyVal}::is_present]:
-    Source: 'src/lib.rs', lines 96:4-101:5
+    Source: 'src/lib.rs', lines 110:4-115:5
     Visibility: public -/
 def PolicyVal.is_present (self : PolicyVal) : Result Bool := do
   match self with
@@ -146,7 +146,7 @@ def PolicyVal.is_present (self : PolicyVal) : Result Bool := do
   | PolicyVal.StrId _ => ok true
 
 /-- [cel_dnf_sigma_core::{cel_dnf_sigma_core::PolicyVal}::as_str_id]:
-    Source: 'src/lib.rs', lines 103:4-108:5
+    Source: 'src/lib.rs', lines 117:4-122:5
     Visibility: public -/
 def PolicyVal.as_str_id (self : PolicyVal) : Result (Option Std.U32) := do
   match self with
@@ -155,7 +155,7 @@ def PolicyVal.as_str_id (self : PolicyVal) : Result (Option Std.U32) := do
   | PolicyVal.StrId id => ok (some id)
 
 /-- [cel_dnf_sigma_core::CoreAtom]
-    Source: 'src/lib.rs', lines 113:0-121:1
+    Source: 'src/lib.rs', lines 127:0-135:1
     Visibility: public -/
 @[discriminant isize]
 inductive CoreAtom where
@@ -166,7 +166,7 @@ inductive CoreAtom where
 | NotEqExact : Std.Usize → Std.U32 → CoreAtom
 
 /-- [cel_dnf_sigma_core::lookup_field]:
-    Source: 'src/lib.rs', lines 123:0-129:1
+    Source: 'src/lib.rs', lines 137:0-143:1
     Visibility: public -/
 def lookup_field
   (vals : Slice PolicyVal) (field : Std.Usize) : Result PolicyVal := do
@@ -176,7 +176,7 @@ def lookup_field
   else ok PolicyVal.Absent
 
 /-- [cel_dnf_sigma_core::eval_atom]:
-    Source: 'src/lib.rs', lines 132:0-149:1
+    Source: 'src/lib.rs', lines 146:0-163:1
     Visibility: public -/
 def eval_atom (atom : CoreAtom) (vals : Slice PolicyVal) : Result Bool := do
   match atom with
@@ -207,7 +207,7 @@ def eval_atom (atom : CoreAtom) (vals : Slice PolicyVal) : Result Bool := do
     | some actual => ok (actual != expected)
 
 /-- [cel_dnf_sigma_core::eval_clause]: loop body 0:
-    Source: 'src/lib.rs', lines 154:4-161:1
+    Source: 'src/lib.rs', lines 168:4-175:1
     Visibility: public -/
 @[rust_loop_body]
 def eval_clause_loop.body
@@ -226,7 +226,7 @@ def eval_clause_loop.body
   else ok (done true)
 
 /-- [cel_dnf_sigma_core::eval_clause]: loop 0:
-    Source: 'src/lib.rs', lines 154:4-161:1
+    Source: 'src/lib.rs', lines 168:4-175:1
     Visibility: public -/
 @[rust_loop]
 def eval_clause_loop
@@ -238,7 +238,7 @@ def eval_clause_loop
     i
 
 /-- [cel_dnf_sigma_core::eval_clause]:
-    Source: 'src/lib.rs', lines 152:0-161:1
+    Source: 'src/lib.rs', lines 166:0-175:1
     Visibility: public -/
 @[reducible]
 def eval_clause
@@ -246,7 +246,7 @@ def eval_clause
   eval_clause_loop atoms vals 0#usize
 
 /-- [cel_dnf_sigma_core::sigma_eval_field_pair]:
-    Source: 'src/lib.rs', lines 164:0-169:1
+    Source: 'src/lib.rs', lines 178:0-183:1
     Visibility: public -/
 def sigma_eval_field_pair
   (field : Std.Usize) (v0 : Std.U32) (v1 : Std.U32) (vals : Slice PolicyVal) :
@@ -261,7 +261,7 @@ def sigma_eval_field_pair
                    else ok (actual = v1)
 
 /-- [cel_dnf_sigma_core::sigma_eval_neg_buggy_pair]:
-    Source: 'src/lib.rs', lines 172:0-176:1
+    Source: 'src/lib.rs', lines 186:0-190:1
     Visibility: public -/
 def sigma_eval_neg_buggy_pair
   (field : Std.Usize) (v0 : Std.U32) (v1 : Std.U32) (vals : Slice PolicyVal) :
@@ -273,7 +273,7 @@ def sigma_eval_neg_buggy_pair
   else ok false
 
 /-- [cel_dnf_sigma_core::sigma_eval_neg_nothas_pair]:
-    Source: 'src/lib.rs', lines 179:0-184:1
+    Source: 'src/lib.rs', lines 193:0-198:1
     Visibility: public -/
 def sigma_eval_neg_nothas_pair
   (field : Std.Usize) (v0 : Std.U32) (v1 : Std.U32) (vals : Slice PolicyVal) :
@@ -289,7 +289,7 @@ def sigma_eval_neg_nothas_pair
     else ok false
 
 /-- [cel_dnf_sigma_core::sigma_eval_neg_fixed_pair]:
-    Source: 'src/lib.rs', lines 187:0-191:1
+    Source: 'src/lib.rs', lines 201:0-205:1
     Visibility: public -/
 def sigma_eval_neg_fixed_pair
   (field : Std.Usize) (v0 : Std.U32) (v1 : Std.U32) (vals : Slice PolicyVal) :
@@ -301,7 +301,7 @@ def sigma_eval_neg_fixed_pair
   else ok false
 
 /-- [cel_dnf_sigma_core::eval_dnf_2x2_product]:
-    Source: 'src/lib.rs', lines 195:0-207:1
+    Source: 'src/lib.rs', lines 209:0-221:1
     Visibility: public -/
 def eval_dnf_2x2_product
   (a0 : CoreAtom) (a1 : CoreAtom) (b0 : CoreAtom) (b1 : CoreAtom)
@@ -331,7 +331,7 @@ def eval_dnf_2x2_product
             else ok c11
 
 /-- [cel_dnf_sigma_core::eval_ast_2x2_conj_of_disj]:
-    Source: 'src/lib.rs', lines 210:0-218:1
+    Source: 'src/lib.rs', lines 224:0-232:1
     Visibility: public -/
 def eval_ast_2x2_conj_of_disj
   (a0 : CoreAtom) (a1 : CoreAtom) (b0 : CoreAtom) (b1 : CoreAtom)

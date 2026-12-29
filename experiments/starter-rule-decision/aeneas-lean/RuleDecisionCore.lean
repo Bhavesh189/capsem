@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace rule_decision_core
 
 /-- [rule_decision_core::SecurityRuleAction]
-    Source: 'src/lib.rs', lines 17:0-24:1
+    Source: 'src/lib.rs', lines 31:0-38:1
     Visibility: public -/
 @[discriminant isize]
 inductive SecurityRuleAction where
@@ -33,7 +33,7 @@ inductive SecurityRuleAction where
 | Postprocess : SecurityRuleAction
 
 /-- [rule_decision_core::LoggedSecurityDecisionStage]
-    Source: 'src/lib.rs', lines 27:0-33:1
+    Source: 'src/lib.rs', lines 41:0-47:1
     Visibility: public -/
 @[discriminant isize]
 inductive LoggedSecurityDecisionStage where
@@ -44,7 +44,7 @@ inductive LoggedSecurityDecisionStage where
 | AskResolution : LoggedSecurityDecisionStage
 
 /-- [rule_decision_core::RuntimeSecurityEventType]
-    Source: 'src/lib.rs', lines 36:0-58:1
+    Source: 'src/lib.rs', lines 50:0-72:1
     Visibility: public -/
 @[discriminant isize]
 inductive RuntimeSecurityEventType where
@@ -71,7 +71,7 @@ inductive RuntimeSecurityEventType where
 | SecurityAsk : RuntimeSecurityEventType
 
 /-- [rule_decision_core::SecurityDecisionKind]
-    Source: 'src/lib.rs', lines 61:0-65:1
+    Source: 'src/lib.rs', lines 75:0-79:1
     Visibility: public -/
 @[discriminant isize]
 inductive SecurityDecisionKind where
@@ -80,7 +80,7 @@ inductive SecurityDecisionKind where
 | Block : SecurityDecisionKind
 
 /-- [rule_decision_core::{rule_decision_core::SecurityDecisionKind}::rank]:
-    Source: 'src/lib.rs', lines 68:4-74:5
+    Source: 'src/lib.rs', lines 82:4-88:5
     Visibility: public -/
 def SecurityDecisionKind.rank
   (self : SecurityDecisionKind) : Result Std.U8 := do
@@ -90,7 +90,7 @@ def SecurityDecisionKind.rank
   | SecurityDecisionKind.Block => ok 2#u8
 
 /-- [rule_decision_core::{rule_decision_core::SecurityDecisionKind}::merge]:
-    Source: 'src/lib.rs', lines 76:4-82:5
+    Source: 'src/lib.rs', lines 90:4-96:5
     Visibility: public -/
 def SecurityDecisionKind.merge
   (self : SecurityDecisionKind) (requested : SecurityDecisionKind) :
@@ -103,13 +103,13 @@ def SecurityDecisionKind.merge
   else ok requested
 
 /-- [rule_decision_core::SecurityDecisionState]
-    Source: 'src/lib.rs', lines 86:0-88:1
+    Source: 'src/lib.rs', lines 100:0-102:1
     Visibility: public -/
 structure SecurityDecisionState where
   effective : SecurityDecisionKind
 
 /-- [rule_decision_core::{rule_decision_core::SecurityDecisionState}::request]:
-    Source: 'src/lib.rs', lines 97:4-104:5
+    Source: 'src/lib.rs', lines 111:4-118:5
     Visibility: public -/
 def SecurityDecisionState.request
   (self : SecurityDecisionState) (requested : SecurityDecisionKind) :
@@ -120,7 +120,7 @@ def SecurityDecisionState.request
   ok ((self.effective, sdk), { effective := sdk })
 
 /-- [rule_decision_core::SecurityEnforcementAction]
-    Source: 'src/lib.rs', lines 108:0-112:1
+    Source: 'src/lib.rs', lines 122:0-126:1
     Visibility: public -/
 @[discriminant isize]
 inductive SecurityEnforcementAction where
@@ -129,7 +129,7 @@ inductive SecurityEnforcementAction where
 | Block : SecurityEnforcementAction
 
 /-- [rule_decision_core::EnforcementReason]
-    Source: 'src/lib.rs', lines 129:0-135:1
+    Source: 'src/lib.rs', lines 143:0-149:1
     Visibility: public -/
 @[discriminant isize]
 inductive EnforcementReason where
@@ -140,7 +140,7 @@ inductive EnforcementReason where
 | ResolutionReason : Std.U64 → EnforcementReason
 
 /-- [rule_decision_core::SecurityEnforcementDecision]
-    Source: 'src/lib.rs', lines 138:0-144:1
+    Source: 'src/lib.rs', lines 152:0-158:1
     Visibility: public -/
 structure SecurityEnforcementDecision where
   action : SecurityEnforcementAction
@@ -150,7 +150,7 @@ structure SecurityEnforcementDecision where
   ask_id : Option Std.U64
 
 /-- [rule_decision_core::{rule_decision_core::SecurityEnforcementDecision}::allow]:
-    Source: 'src/lib.rs', lines 147:4-155:5
+    Source: 'src/lib.rs', lines 161:4-169:5
     Visibility: public -/
 def SecurityEnforcementDecision.allow
   : Result SecurityEnforcementDecision := do
@@ -164,7 +164,7 @@ def SecurityEnforcementDecision.allow
     }
 
 /-- [rule_decision_core::{rule_decision_core::SecurityEnforcementDecision}::is_allowed]:
-    Source: 'src/lib.rs', lines 157:4-162:5
+    Source: 'src/lib.rs', lines 171:4-176:5
     Visibility: public -/
 def SecurityEnforcementDecision.is_allowed
   (self : SecurityEnforcementDecision) : Result Bool := do
@@ -174,7 +174,7 @@ def SecurityEnforcementDecision.is_allowed
   | SecurityEnforcementAction.Block => ok false
 
 /-- [rule_decision_core::CompiledSecurityRuleView]
-    Source: 'src/lib.rs', lines 204:0-209:1
+    Source: 'src/lib.rs', lines 218:0-223:1
     Visibility: public -/
 structure CompiledSecurityRuleView where
   rule_id : Std.U64
@@ -183,14 +183,14 @@ structure CompiledSecurityRuleView where
   reason : Option EnforcementReason
 
 /-- [rule_decision_core::SecurityEventView]
-    Source: 'src/lib.rs', lines 212:0-215:1
+    Source: 'src/lib.rs', lines 226:0-229:1
     Visibility: public -/
 structure SecurityEventView where
   event_type : RuntimeSecurityEventType
   decision : SecurityDecisionState
 
 /-- [rule_decision_core::{rule_decision_core::SecurityEventView}::request_decision]:
-    Source: 'src/lib.rs', lines 218:4-223:5
+    Source: 'src/lib.rs', lines 232:4-237:5
     Visibility: public -/
 def SecurityEventView.request_decision
   (self : SecurityEventView) (requested : SecurityDecisionKind) :
@@ -200,7 +200,7 @@ def SecurityEventView.request_decision
   ok (p, { self with decision := sds })
 
 /-- [rule_decision_core::requested_decision_for_rule]:
-    Source: 'src/lib.rs', lines 226:0-235:1
+    Source: 'src/lib.rs', lines 240:0-249:1
     Visibility: public -/
 def requested_decision_for_rule
   (action : SecurityRuleAction) : Result SecurityDecisionKind := do
@@ -213,7 +213,7 @@ def requested_decision_for_rule
   | SecurityRuleAction.Postprocess => ok SecurityDecisionKind.Allow
 
 /-- [rule_decision_core::decision_stage_for_rule]:
-    Source: 'src/lib.rs', lines 237:0-246:1
+    Source: 'src/lib.rs', lines 251:0-260:1
     Visibility: public -/
 def decision_stage_for_rule
   (action : SecurityRuleAction) : Result LoggedSecurityDecisionStage := do
@@ -227,7 +227,7 @@ def decision_stage_for_rule
     ok LoggedSecurityDecisionStage.Postprocess
 
 /-- [rule_decision_core::is_enforcing_action]:
-    Source: 'src/lib.rs', lines 248:0-255:1
+    Source: 'src/lib.rs', lines 262:0-269:1
     Visibility: public -/
 def is_enforcing_action (action : SecurityRuleAction) : Result Bool := do
   match action with
@@ -239,7 +239,7 @@ def is_enforcing_action (action : SecurityRuleAction) : Result Bool := do
   | SecurityRuleAction.Postprocess => ok false
 
 /-- [rule_decision_core::selected_enforcement_rule]: loop body 0:
-    Source: 'src/lib.rs', lines 261:4-269:1
+    Source: 'src/lib.rs', lines 275:4-283:1
     Visibility: public -/
 @[rust_loop_body]
 def selected_enforcement_rule_loop.body
@@ -258,7 +258,7 @@ def selected_enforcement_rule_loop.body
   else ok (done none)
 
 /-- [rule_decision_core::selected_enforcement_rule]: loop 0:
-    Source: 'src/lib.rs', lines 261:4-269:1
+    Source: 'src/lib.rs', lines 275:4-283:1
     Visibility: public -/
 @[rust_loop]
 def selected_enforcement_rule_loop
@@ -270,7 +270,7 @@ def selected_enforcement_rule_loop
     i
 
 /-- [rule_decision_core::selected_enforcement_rule]:
-    Source: 'src/lib.rs', lines 257:0-269:1
+    Source: 'src/lib.rs', lines 271:0-283:1
     Visibility: public -/
 @[reducible]
 def selected_enforcement_rule
@@ -280,7 +280,7 @@ def selected_enforcement_rule
   selected_enforcement_rule_loop matched_rules 0#usize
 
 /-- [rule_decision_core::escalate_enforcement_for_plugin]:
-    Source: 'src/lib.rs', lines 277:0-302:1
+    Source: 'src/lib.rs', lines 291:0-316:1
     Visibility: public -/
 def escalate_enforcement_for_plugin
   (decision : SecurityDecisionKind) (enforcement : SecurityEnforcementDecision)
@@ -325,7 +325,7 @@ def escalate_enforcement_for_plugin
     | SecurityEnforcementAction.Block => ok enforcement
 
 /-- [rule_decision_core::apply_event_decision_to_enforcement]:
-    Source: 'src/lib.rs', lines 305:0-310:1
+    Source: 'src/lib.rs', lines 319:0-324:1
     Visibility: public -/
 def apply_event_decision_to_enforcement
   (event : SecurityEventView) (enforcement : SecurityEnforcementDecision) :
@@ -334,7 +334,7 @@ def apply_event_decision_to_enforcement
   escalate_enforcement_for_plugin event.decision.effective enforcement
 
 /-- [rule_decision_core::requested_boundary_decision]:
-    Source: 'src/lib.rs', lines 312:0-325:1
+    Source: 'src/lib.rs', lines 326:0-339:1
     Visibility: public -/
 def requested_boundary_decision
   (rule : Option CompiledSecurityRuleView) (kind : RuntimeSecurityEventType) :
@@ -372,7 +372,7 @@ def requested_boundary_decision
   | some r => requested_decision_for_rule r.action
 
 /-- [rule_decision_core::security_enforcement_decision]:
-    Source: 'src/lib.rs', lines 327:0-362:1
+    Source: 'src/lib.rs', lines 341:0-376:1
     Visibility: public -/
 def security_enforcement_decision
   (rule : Option CompiledSecurityRuleView) (event : SecurityEventView) :
@@ -453,7 +453,7 @@ def security_enforcement_decision
          }, event)
 
 /-- [rule_decision_core::apply_plugin_decision_to_enforcement]:
-    Source: 'src/lib.rs', lines 364:0-369:1
+    Source: 'src/lib.rs', lines 378:0-383:1
     Visibility: public -/
 def apply_plugin_decision_to_enforcement
   (plugin_decision : SecurityDecisionKind)

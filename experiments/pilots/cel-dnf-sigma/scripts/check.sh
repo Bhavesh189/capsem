@@ -519,31 +519,42 @@ if [ ! -s "$PATCH_FILE" ]; then
   echo "ERROR: missing or empty patch file at $PATCH_FILE" >&2
   exit 1
 fi
-# Verify patch applies cleanly to a read-only copy of upstream-main if a git repo with upstream-main is available,
-# otherwise validate unified diff structure + non-empty hunks against live files.
+# Verify patch applies cleanly to a read-only copy of the recorded pilot base commit
+# (`c1018eacb`, matching REPORT.md) when a capsem git repo containing that commit is
+# available; otherwise validate unified diff structure via `git apply --stat`.
+PATCH_BASE_REF="${CAPSEM_PATCH_BASE_REF:-c1018eacbcfb1de12aaadb56b1a388d107ef074d}"
 CAPSEM_GIT_REPO="${CAPSEM_GIT_REPO:-}"
-if [ -z "$CAPSEM_GIT_REPO" ]; then
+EXPLICIT_CAPSEM_GIT_REPO=0
+if [ -n "$CAPSEM_GIT_REPO" ]; then
+  EXPLICIT_CAPSEM_GIT_REPO=1
+else
   for cand in "$ROOT/../../../capsem" "$ROOT/../../../../capsem" "$HOME/capsem"; do
-    if [ -d "$cand/.git" ] && git -C "$cand" rev-parse --verify upstream-main >/dev/null 2>&1; then
+    if [ -e "$cand/.git" ] && git -C "$cand" rev-parse --verify "${PATCH_BASE_REF}^{commit}" >/dev/null 2>&1; then
       CAPSEM_GIT_REPO="$(cd "$cand" && pwd)"
       break
     fi
   done
 fi
 if [ -n "$CAPSEM_GIT_REPO" ]; then
-  PATCH_CHK="$TMP_DIR/upstream-main-check"
+  if [ "$EXPLICIT_CAPSEM_GIT_REPO" -eq 1 ]; then
+    if [ ! -e "$CAPSEM_GIT_REPO/.git" ] || ! git -C "$CAPSEM_GIT_REPO" rev-parse --verify "${PATCH_BASE_REF}^{commit}" >/dev/null 2>&1; then
+      echo "ERROR: CAPSEM_GIT_REPO='$CAPSEM_GIT_REPO' does not contain commit '$PATCH_BASE_REF'" >&2
+      exit 1
+    fi
+  fi
+  PATCH_CHK="$TMP_DIR/patch-base-check"
   mkdir -p "$PATCH_CHK"
-  git -C "$CAPSEM_GIT_REPO" archive upstream-main -- \
+  git -C "$CAPSEM_GIT_REPO" archive "$PATCH_BASE_REF" -- \
     crates/capsem-config/src/condition.rs \
     crates/capsem-config/src/condition/tests.rs \
     crates/capsem-config/src/security_rule_profile/sigma.rs \
     crates/capsem-config/src/security_rule_profile/tests.rs | tar -x -C "$PATCH_CHK"
   git -C "$PATCH_CHK" init -q
   git -C "$PATCH_CHK" apply --check "$PATCH_FILE"
-  echo "OK: 01-sigma-missing-field-negation.patch passed git apply --check against upstream-main ($(git -C "$CAPSEM_GIT_REPO" rev-parse --short upstream-main))"
+  echo "OK: 01-sigma-missing-field-negation.patch passed git apply --check against capsem base ($(git -C "$CAPSEM_GIT_REPO" rev-parse --short "$PATCH_BASE_REF"))"
 else
-  # Fallback when running from an archive snapshot (e.g., capsem-unmodified-head without .git):
-  # verify the patch file parses cleanly with git apply --stat.
+  # Fallback when running from an archive snapshot (e.g., capsem-unmodified-head without .git
+  # or a shallow clone lacking the recorded base commit): verify diff structure via git apply --stat.
   git apply --stat "$PATCH_FILE"
   echo "OK: 01-sigma-missing-field-negation.patch validated via git apply --stat"
 fi
