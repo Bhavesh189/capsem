@@ -325,7 +325,10 @@ if [ -n "$CHARON_BIN" ] && [ -x "$CHARON_BIN" ] && [ -n "$AENEAS_BIN" ] && [ -x 
   mkdir -p "$AENEAS_TMP"
   (
     cd "$ROOT/rust-slice"
-    CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$DEFAULT_CHARON_TARGET}" \
+    # Clear any inherited ancestor rustc-workspace-wrapper (e.g. Capsem's .cargo/config.toml),
+    # which collides with charon-driver when running in-tree inside a Capsem checkout.
+    CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER="" \
+      CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$DEFAULT_CHARON_TARGET}" \
       "$CHARON_BIN" cargo --preset aeneas \
       --opaque core::fmt \
       --exclude "core::fmt::_" \

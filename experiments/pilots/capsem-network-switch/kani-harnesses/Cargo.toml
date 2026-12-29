@@ -13,3 +13,5 @@ unexpected_cfgs = { level = "allow", check-cfg = [
     'cfg(mutant_skip_ipv4_src)',
     'cfg(mutant_allow_self_unicast)',
 ] }
+
+[workspace]

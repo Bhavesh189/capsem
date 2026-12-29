@@ -17,3 +17,5 @@ unexpected_cfgs = { level = "allow", check-cfg = [
     'cfg(mutant_broker_all_provider_fallback)',
     'cfg(mutant_b3_unfixed_encoder_only)',
 ] }
+
+[workspace]

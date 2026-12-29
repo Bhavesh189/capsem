@@ -11,3 +11,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(mutant_host_allow_nodot_suffix)',
     'cfg(mutant_b3_skip_plus_decode)',
 ] }
+
+[workspace]

@@ -16,3 +16,5 @@ proptest = "1"
 
 [patch.crates-io]
 vte = { path = "../../../../capsem/third_party/rust/vte" }
+
+[workspace]

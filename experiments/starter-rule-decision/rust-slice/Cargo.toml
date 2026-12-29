@@ -6,3 +6,5 @@ description = "Pure safe-Rust extraction slice of Capsem's security_engine/rule_
 
 [lib]
 path = "src/lib.rs"
+
+[workspace]

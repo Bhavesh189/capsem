@@ -13,3 +13,5 @@ unexpected_cfgs = { level = "allow", check-cfg = [
     'cfg(mutant_allow_zero_client_id)',
     'cfg(mutant_allow_duplicate_after_exit)',
 ] }
+
+[workspace]

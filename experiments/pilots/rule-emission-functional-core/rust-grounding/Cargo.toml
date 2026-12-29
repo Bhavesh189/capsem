@@ -39,3 +39,5 @@ opt-level = 3
 
 [profile.dev.package.serde_json]
 opt-level = 3
+
+[workspace]

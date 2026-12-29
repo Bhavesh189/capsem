@@ -8,3 +8,5 @@ description = "Track 1 empirical probe: Rust type-system-first hardening & forma
 [lib]
 name = "type_system_frontier"
 path = "src/lib.rs"
+
+[workspace]

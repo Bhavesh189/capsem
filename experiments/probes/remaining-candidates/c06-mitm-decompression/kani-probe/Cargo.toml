@@ -10,3 +10,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(mutant_c06_fextra_oob)',
     'cfg(mutant_c06_cap_off_by_one)',
 ] }
+
+[workspace]

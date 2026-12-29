@@ -20,3 +20,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(mutant_dns_corrupt_id)',
     'cfg(mutant_domain_wildcard_matches_base)',
 ] }
+
+[workspace]

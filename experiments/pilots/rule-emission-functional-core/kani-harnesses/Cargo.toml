@@ -16,3 +16,5 @@ unexpected_cfgs = { level = "allow", check-cfg = [
     'cfg(mutant_post_before_rules)',
     'cfg(mutant_supplemental_on_primary_fail)',
 ] }
+
+[workspace]

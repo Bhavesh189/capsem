@@ -11,3 +11,5 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(mutant_c05_skip_qr_check)',
     'cfg(mutant_c05_skip_trailing_dot)',
 ] }
+
+[workspace]

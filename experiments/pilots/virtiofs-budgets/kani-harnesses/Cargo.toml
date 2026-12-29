@@ -19,3 +19,5 @@ unexpected_cfgs = { level = "allow", check-cfg = [
     'cfg(mutant_it_allow_forget_root)',
     'cfg(mutant_it_skip_rename_invalidate_dest)',
 ] }
+
+[workspace]
