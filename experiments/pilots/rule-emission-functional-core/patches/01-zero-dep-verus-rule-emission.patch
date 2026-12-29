@@ -1,0 +1,1414 @@
+diff --git a/config/gate.toml b/config/gate.toml
+index 366962a53..4a22f249a 100644
+--- a/config/gate.toml
++++ b/config/gate.toml
+@@ -1220,7 +1220,7 @@ must_stay_below_lines = 3000
+ "crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests.rs" = 2041
+ "crates/capsem-core/src/net/mitm_proxy/mod.rs" = 2124
+ "crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs" = 1549
+-"crates/capsem-core/src/security_engine/mod.rs" = 1834
++"crates/capsem-core/src/security_engine/mod.rs" = 1819
+ "crates/capsem-core/tests/mitm_integration.rs" = 1862
+ "crates/capsem-logger/src/writer/tests.rs" = 1237
+ "crates/capsem-proto/src/tests.rs" = 1262
+diff --git a/crates/capsem-core/src/security_engine/mod.rs b/crates/capsem-core/src/security_engine/mod.rs
+index b4a73889d..8fcf1428d 100644
+--- a/crates/capsem-core/src/security_engine/mod.rs
++++ b/crates/capsem-core/src/security_engine/mod.rs
+@@ -101,32 +101,38 @@ pub struct ExplicitFileSecurityEvent {
+     pub credential_ref: Option<String>,
+ }
+ 
+-/// Write a boundary's primary ledger row, run the plugin stages over its
+-/// security event, evaluate the rule set, and hand back the decision the caller
+-/// must honor before letting the operation proceed.
++/// Plan preprocess plugins, rule evaluation, postprocess/logging plugins,
++/// escalation, and supplemental rows synchronously, then admit the primary
++/// ledger row and planned supplemental rows through `DbWriter`.
+ ///
+ /// Every enforcing boundary goes through here so the file rail and the process
+ /// rail cannot drift into different notions of what `block` means. Returning
+-/// `SecurityRuleEmission` rather than a row count is deliberate: a caller cannot
+-/// use this and accidentally not enforce.
++/// `Ok(None)` preserves fail-closed semantics when primary admission fails.
+ async fn emit_security_boundary_with_plugins(
+     db: &DbWriter,
+     rules: &SecurityRuleSet,
+     plugin_policy: impl Into<Arc<BTreeMap<String, SecurityPluginConfig>>>,
+-    primary: WriteOp,
++    mut primary: WriteOp,
+     event_type: RuntimeSecurityEventType,
+     security_event: SecurityEvent,
+     boundary: &str,
+ ) -> Result<Option<SecurityRuleEmission>, String> {
+-    let Some(event_id) = emit_security_write(db, primary).await else {
++    let Some(event_id) = primary.ensure_event_id().and_then(|id| SecurityEventId::parse(id).ok()) else {
++        let _ = emit_security_write(db, primary).await;
+         return Ok(None);
+     };
+-    let security_event = prepare_event_for_security_rule_ledger(plugin_policy, security_event)?;
+-    let plugin_decision = security_event.decision.effective;
+-    let mut emission =
+-        emit_matching_security_rules_with_decision(db, event_id, event_type, rules, &security_event, current_unix_ms())
+-            .await?;
+-    apply_plugin_decision_to_emission_labelled(plugin_decision, boundary, &mut emission);
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy);
++    let (emission, writes) = plan_matching_security_rules_with_registry(
++        RulePlanTarget::new(event_id, event_type, current_unix_ms()),
++        rules,
++        &registry,
++        &security_event,
++        boundary,
++    )?;
++    if emit_security_write(db, primary).await.is_none() {
++        return Ok(None);
++    }
++    emit_planned_rule_writes(db, writes).await?;
+     Ok(Some(emission))
+ }
+ 
+@@ -155,11 +161,6 @@ fn apply_plugin_decision_to_emission_labelled(
+     }
+ }
+ 
+-fn apply_plugin_decision_to_emission(plugin_decision: SecurityDecisionKind, emission: &mut SecurityRuleEmission) {
+-    let boundary = emission.event.event_type.as_str().to_string();
+-    apply_plugin_decision_to_emission_labelled(plugin_decision, &boundary, emission);
+-}
+-
+ pub async fn emit_explicit_file_security_write_and_rules_with_plugins(
+     db: &DbWriter,
+     rules: &SecurityRuleSet,
+@@ -408,12 +409,16 @@ pub async fn emit_matching_security_rules_with_plugins(
+     event: SecurityEvent,
+     timestamp_unix_ms: i64,
+ ) -> Result<SecurityRuleEmission, String> {
+-    let event = prepare_event_for_security_rule_ledger(plugin_policy, event)?;
+-    let plugin_decision = event.decision.effective;
+-    let mut emission =
+-        emit_matching_security_rules_with_decision(db, event_id, event_type, rules, &event, timestamp_unix_ms).await?;
+-    apply_plugin_decision_to_emission(plugin_decision, &mut emission);
+-    Ok(emission)
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy);
++    let boundary = event.event_type.as_str().to_string();
++    emit_matching_security_rules_with_registry(
++        RuleEmissionTarget::new(db, event_id, event_type, timestamp_unix_ms),
++        rules,
++        &registry,
++        &event,
++        &boundary,
++    )
++    .await
+ }
+ 
+ /// Blocking twin of [`emit_matching_security_rules_with_plugins`], for callers
+@@ -427,18 +432,15 @@ pub fn emit_matching_security_rules_with_plugins_blocking(
+     event: SecurityEvent,
+     timestamp_unix_ms: i64,
+ ) -> Result<SecurityRuleEmission, String> {
+-    let event = prepare_event_for_security_rule_ledger(plugin_policy, event)?;
+-    let plugin_decision = event.decision.effective;
+-    let mut emission = emit_matching_security_rules_with_decision_blocking(
+-        db,
+-        event_id,
+-        event_type,
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy);
++    let boundary = event.event_type.as_str().to_string();
++    emit_matching_security_rules_with_registry_blocking(
++        RuleEmissionTarget::new(db, event_id, event_type, timestamp_unix_ms),
+         rules,
++        &registry,
+         &event,
+-        timestamp_unix_ms,
+-    )?;
+-    apply_plugin_decision_to_emission(plugin_decision, &mut emission);
+-    Ok(emission)
++        &boundary,
++    )
+ }
+ 
+ pub fn emit_matching_security_rules_for_evaluated_event_blocking(
+@@ -493,23 +495,6 @@ pub async fn emit_evaluated_security_rules(
+     }
+ }
+ 
+-fn prepare_event_for_security_rule_ledger(
+-    plugin_policy: impl Into<Arc<BTreeMap<String, SecurityPluginConfig>>>,
+-    mut event: SecurityEvent,
+-) -> Result<SecurityEvent, String> {
+-    let action_registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy);
+-    event = action_registry
+-        .apply_security_plugins(SecurityPluginStage::Preprocess, event)
+-        .map_err(|error| error.to_string())?;
+-    event = action_registry
+-        .apply_security_plugins(SecurityPluginStage::Postprocess, event)
+-        .map_err(|error| error.to_string())?;
+-    event = action_registry
+-        .apply_security_plugins(SecurityPluginStage::Logging, event)
+-        .map_err(|error| error.to_string())?;
+-    Ok(event)
+-}
+-
+ fn prepare_evaluated_event_for_security_rule_ledger(
+     plugin_policy: impl Into<Arc<BTreeMap<String, SecurityPluginConfig>>>,
+     mut event: SecurityEvent,
+diff --git a/crates/capsem-core/src/security_engine/rule_emission/tests.rs b/crates/capsem-core/src/security_engine/rule_emission/tests.rs
+index ec0474b40..b13337f1d 100644
+--- a/crates/capsem-core/src/security_engine/rule_emission/tests.rs
++++ b/crates/capsem-core/src/security_engine/rule_emission/tests.rs
+@@ -1,4 +1,34 @@
+ use super::*;
++use crate::net::policy_config::{SecurityRuleProfile, SecurityRuleSource};
++
++fn rule_set(toml: &str) -> SecurityRuleSet {
++    let profile = SecurityRuleProfile::parse_toml(toml).expect("profile parses");
++    SecurityRuleSet::compile_profile(&profile, SecurityRuleSource::User).expect("rules compile")
++}
++
++fn plugin_policy_of(entries: &[(&str, SecurityPluginMode, DetectionLevel)]) -> BTreeMap<String, SecurityPluginConfig> {
++    entries
++        .iter()
++        .map(|(id, mode, detection_level)| {
++            (
++                (*id).to_string(),
++                SecurityPluginConfig {
++                    mode: *mode,
++                    detection_level: *detection_level,
++                    content: Default::default(),
++                },
++            )
++        })
++        .collect()
++}
++
++fn detection_ids(event: &SecurityEvent) -> Vec<String> {
++    event
++        .detections
++        .iter()
++        .map(|d| d.rule_id.clone().or_else(|| d.plugin_id.clone()).unwrap())
++        .collect()
++}
+ 
+ #[test]
+ fn plugin_only_accounting_borrows_evidence_without_duplicating_payload() {
+@@ -23,3 +53,167 @@ fn plugin_only_accounting_borrows_evidence_without_duplicating_payload() {
+     assert!(!row.event_json.contains("private"));
+     assert!(!row.event_json.contains("http"));
+ }
++
++#[test]
++fn plan_rule_rows_is_pure_and_respects_split_stage_ordering() {
++    let rules = rule_set(
++        r#"
++[profiles.rules.block_delete_query]
++name = "block_delete_query"
++action = "block"
++priority = 10
++detection_level = "high"
++reason = "destructive query rejected"
++match = 'http.query.contains("action=delete")'
++"#,
++    );
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy_of(&[(
++        "log_sanitizer",
++        SecurityPluginMode::Rewrite,
++        DetectionLevel::Informational,
++    )]));
++    let event = SecurityEvent::new(RuntimeSecurityEventType::HttpRequest)
++        .with_http(HttpSecurityEvent {
++            host: Some("api.example".into()),
++            method: Some("POST".into()),
++            path: Some("/items".into()),
++            query: Some("action=delete".into()),
++            ..Default::default()
++        })
++        .with_http_request(HttpRequestSecurityEvent::new(
++            "api.example",
++            None,
++            http::HeaderMap::new(),
++            Some("action=delete".into()),
++        ));
++    let event_id = SecurityEventId::new_uuid4();
++    let (emission, writes) = plan_matching_security_rules_with_registry(
++        RulePlanTarget::new(event_id.clone(), RuntimeSecurityEventType::HttpRequest, 42),
++        &rules,
++        &registry,
++        &event,
++        "http.request",
++    )
++    .expect("pure plan succeeds");
++
++    assert_eq!(emission.event_id, event_id);
++    assert_eq!(emission.emitted, 1);
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    assert_eq!(
++        emission.enforcement.reason.as_deref(),
++        Some("destructive query rejected"),
++        "logging Rewrite must not clobber the blocking rule reason"
++    );
++    assert_eq!(
++        emission.event.http.as_ref().and_then(|h| h.query.as_deref()),
++        Some("[REDACTED]")
++    );
++    assert_eq!(
++        detection_ids(&emission.event),
++        vec!["profiles.rules.block_delete_query", "log_sanitizer"]
++    );
++    assert_eq!(writes.len(), 2);
++    assert!(matches!(writes[0], WriteOp::SecurityDecisionEvent(_)));
++    assert!(matches!(writes[1], WriteOp::SecurityRuleEvent(_)));
++    if let WriteOp::SecurityRuleEvent(rule_row) = &writes[1] {
++        assert!(rule_row.event_json.contains("[REDACTED]"));
++        assert!(!rule_row.event_json.contains("action=delete"));
++    }
++}
++
++#[test]
++fn plan_rule_rows_suppresses_orphaned_pending_ask_when_plugin_escalates_to_block() {
++    let rules = rule_set(
++        r#"
++[profiles.rules.ask_export]
++name = "ask_export"
++action = "ask"
++priority = 10
++detection_level = "high"
++reason = "ask before export"
++match = "has(file.export.path)"
++"#,
++    );
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy_of(&[(
++        "dummy_post_allow",
++        SecurityPluginMode::Block,
++        DetectionLevel::Critical,
++    )]));
++    let event = SecurityEvent::new(RuntimeSecurityEventType::FileExport).with_file(FileSecurityEvent {
++        export_path: Some("/workspace/secret.txt".into()),
++        ..Default::default()
++    });
++    let (emission, writes) = plan_matching_security_rules_with_registry(
++        RulePlanTarget::new(SecurityEventId::new_uuid4(), RuntimeSecurityEventType::FileExport, 99),
++        &rules,
++        &registry,
++        &event,
++        "file boundary",
++    )
++    .expect("pure plan succeeds");
++
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    assert!(emission.enforcement.ask_id.is_none());
++    assert!(!writes.iter().any(|w| matches!(w, WriteOp::SecurityAskEvent(_))));
++    assert_eq!(
++        detection_ids(&emission.event),
++        vec!["profiles.rules.ask_export", "dummy_post_allow"]
++    );
++    if let WriteOp::SecurityDecisionEvent(row) = &writes[0] {
++        assert_eq!(row.previous_decision, capsem_logger::SecurityDecision::Allow);
++        assert_eq!(row.requested_decision, capsem_logger::SecurityDecision::Ask);
++        assert_eq!(row.effective_decision, capsem_logger::SecurityDecision::Ask);
++    } else {
++        panic!("expected SecurityDecisionEvent first");
++    }
++}
++
++#[test]
++fn plan_rule_rows_allow_to_ask_plugin_escalation_does_not_fabricate_rule_ask_row() {
++    let rules = rule_set(
++        r#"
++[default.file]
++name = "file"
++action = "allow"
++priority = "default"
++match = "has(file.export.path)"
++"#,
++    );
++    let registry = SecurityActionRegistry::with_builtin_actions().with_plugin_policy(plugin_policy_of(&[(
++        "dummy_post_allow",
++        SecurityPluginMode::Ask,
++        DetectionLevel::High,
++    )]));
++    let event = SecurityEvent::new(RuntimeSecurityEventType::FileExport).with_file(FileSecurityEvent {
++        export_path: Some("/workspace/out.txt".into()),
++        ..Default::default()
++    });
++    let (emission, writes) = plan_matching_security_rules_with_registry(
++        RulePlanTarget::new(SecurityEventId::new_uuid4(), RuntimeSecurityEventType::FileExport, 101),
++        &rules,
++        &registry,
++        &event,
++        "file boundary",
++    )
++    .expect("pure plan succeeds");
++
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Ask);
++    assert!(emission.enforcement.ask_id.is_none());
++    assert!(!writes.iter().any(|w| matches!(w, WriteOp::SecurityAskEvent(_))));
++}
++
++#[test]
++fn pure_decision_helpers_preserve_monotonicity_and_ask_guard() {
++    use SecurityDecisionKind as D;
++    use SecurityEnforcementAction as E;
++
++    assert!(!should_emit_pending_ask(RuleRowDecision::AsArrived, true, E::Ask));
++    assert!(!should_emit_pending_ask(RuleRowDecision::Enforced, true, E::Block));
++    assert!(!should_emit_pending_ask(RuleRowDecision::Enforced, false, E::Ask));
++    assert!(should_emit_pending_ask(RuleRowDecision::Enforced, true, E::Ask));
++
++    assert_eq!(merge_post_rule_plugin_decision(D::Allow, D::Block, D::Block), D::Allow);
++    assert_eq!(merge_post_rule_plugin_decision(D::Ask, D::Ask, D::Block), D::Block);
++    assert_eq!(merge_post_rule_plugin_decision(D::Block, D::Block, D::Block), D::Block);
++    assert_eq!(merge_post_rule_plugin_decision(D::Allow, D::Allow, D::Ask), D::Ask);
++}
+diff --git a/crates/capsem-core/src/security_engine/tests.rs b/crates/capsem-core/src/security_engine/tests.rs
+index 7c47e65c4..eaed1205b 100644
+--- a/crates/capsem-core/src/security_engine/tests.rs
++++ b/crates/capsem-core/src/security_engine/tests.rs
+@@ -152,6 +152,8 @@ mod decision_ledger;
+ mod effective_decision;
+ #[path = "tests/event_contract.rs"]
+ mod event_contract;
++#[path = "tests/functional_core.rs"]
++mod functional_core;
+ #[path = "tests/materialization.rs"]
+ mod materialization;
+ #[path = "tests/plugin_boundaries.rs"]
+diff --git a/crates/capsem-core/src/security_engine/tests/functional_core.rs b/crates/capsem-core/src/security_engine/tests/functional_core.rs
+new file mode 100644
+index 000000000..4afec4de6
+--- /dev/null
++++ b/crates/capsem-core/src/security_engine/tests/functional_core.rs
+@@ -0,0 +1,455 @@
++use super::*;
++
++type StageObservation = (SecurityPluginStage, Vec<String>, SecurityDecisionKind);
++
++struct RecordingStagePlugin {
++    id: &'static str,
++    stage: SecurityPluginStage,
++    seen: Arc<Mutex<Vec<StageObservation>>>,
++}
++
++impl SecurityPlugin for RecordingStagePlugin {
++    fn id(&self) -> &'static str {
++        self.id
++    }
++
++    fn stage(&self) -> SecurityPluginStage {
++        self.stage
++    }
++
++    fn apply(
++        &self,
++        event: SecurityEvent,
++        _config: SecurityPluginConfig,
++    ) -> Result<SecurityPluginResult, SecurityActionError> {
++        self.seen
++            .lock()
++            .unwrap()
++            .push((self.stage, detection_ids(&event), event.decision.effective));
++        Ok(SecurityPluginResult::applied(event))
++    }
++}
++
++fn detection_ids(event: &SecurityEvent) -> Vec<String> {
++    event
++        .detections
++        .iter()
++        .map(|d| d.rule_id.clone().or_else(|| d.plugin_id.clone()).unwrap())
++        .collect()
++}
++
++fn decision_transition(db_path: &std::path::Path) -> (String, String, String) {
++    let conn = rusqlite::Connection::open(db_path).unwrap();
++    conn.query_row(
++        "SELECT COALESCE(d.previous_decision, r.previous_decision), \
++                COALESCE(d.requested_decision, r.requested_decision), \
++                COALESCE(d.effective_decision, r.effective_decision) \
++         FROM security_decision_events d LEFT JOIN security_decision_runs r ON r.id = d.run_id",
++        [],
++        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
++    )
++    .unwrap()
++}
++
++fn rule(id: &str, action: &str, reason: &str, expr: &str) -> SecurityRuleSet {
++    let toml = format!(
++        "[profiles.rules.{id}]\nname = \"{id}\"\naction = \"{action}\"\npriority = 10\n\
++         detection_level = \"high\"\nreason = \"{reason}\"\nmatch = '{expr}'\n"
++    );
++    security_rule_set(&toml)
++}
++
++fn policy_of(entries: &[(&str, SecurityPluginMode, DetectionLevel)]) -> BTreeMap<String, SecurityPluginConfig> {
++    entries
++        .iter()
++        .map(|(id, mode, level)| ((*id).to_string(), plugin_config(*mode, *level)))
++        .collect()
++}
++
++fn open_db() -> (tempfile::TempDir, std::path::PathBuf, capsem_logger::DbWriter) {
++    let tmp = tempfile::tempdir().unwrap();
++    let path = tmp.path().join("session.db");
++    let writer = capsem_logger::DbWriter::open(&path, 32).unwrap();
++    (tmp, path, writer)
++}
++
++#[tokio::test]
++async fn with_plugins_evaluates_http_query_before_log_sanitizer_redaction() {
++    let rules = rule(
++        "block_delete_query",
++        "block",
++        "destructive query rejected",
++        r#"http.query.contains("action=delete")"#,
++    );
++    let policy = policy_of(&[(
++        "log_sanitizer",
++        SecurityPluginMode::Rewrite,
++        DetectionLevel::Informational,
++    )]);
++    let event = SecurityEvent::new(RuntimeSecurityEventType::HttpRequest)
++        .with_http(HttpSecurityEvent {
++            host: Some("api.example".into()),
++            method: Some("POST".into()),
++            path: Some("/items".into()),
++            query: Some("action=delete".into()),
++            ..Default::default()
++        })
++        .with_http_request(HttpRequestSecurityEvent::new(
++            "api.example",
++            None,
++            http::HeaderMap::new(),
++            Some("action=delete".into()),
++        ));
++    let kind = RuntimeSecurityEventType::HttpRequest;
++    let now = current_unix_ms();
++
++    let (_ta, _, wa) = open_db();
++    let id_a = SecurityEventId::new_uuid4();
++    let res_a = emit_matching_security_rules_with_plugins(&wa, id_a, kind, &rules, policy.clone(), event.clone(), now)
++        .await
++        .expect("async emission succeeds");
++    wa.shutdown_blocking();
++
++    let (_tb, _, wb) = open_db();
++    let id_b = SecurityEventId::new_uuid4();
++    let res_b = emit_matching_security_rules_with_plugins_blocking(&wb, id_b, kind, &rules, policy, event, now)
++        .expect("blocking emission succeeds");
++    wb.shutdown_blocking();
++
++    for (label, emission) in [("async", res_a), ("blocking", res_b)] {
++        assert_eq!(emission.emitted, 1, "{label}: query rule must fire before redaction");
++        assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block, "{label}");
++        assert_eq!(
++            emission.enforcement.rule_id.as_deref(),
++            Some("profiles.rules.block_delete_query"),
++            "{label}"
++        );
++        assert_eq!(
++            emission.event.http.as_ref().and_then(|h| h.query.as_deref()),
++            Some("[REDACTED]"),
++            "{label}"
++        );
++        assert_eq!(
++            emission.event.http_request.as_ref().and_then(|h| h.query.as_deref()),
++            Some("[REDACTED]"),
++            "{label}"
++        );
++    }
++}
++
++#[tokio::test]
++async fn async_and_blocking_emitters_match_on_ask_rule_and_error_surfaces() {
++    let rules = rule(
++        "ask_host",
++        "ask",
++        "needs manual approval",
++        r#"http.host == "api.example""#,
++    );
++    let event = SecurityEvent::new(RuntimeSecurityEventType::HttpRequest).with_http(HttpSecurityEvent {
++        host: Some("api.example".into()),
++        ..Default::default()
++    });
++    let now = current_unix_ms();
++
++    let (_ta, db_a, wa) = open_db();
++    let id_a = SecurityEventId::new_uuid4();
++    let async_emission = emit_matching_security_rules_with_decision(
++        &wa,
++        id_a,
++        RuntimeSecurityEventType::HttpRequest,
++        &rules,
++        &event,
++        now,
++    )
++    .await
++    .expect("async decision succeeds");
++    wa.flush().await;
++    wa.shutdown_blocking();
++
++    let (_tb, db_b, wb) = open_db();
++    let id_b = SecurityEventId::new_uuid4();
++    let blocking_emission = emit_matching_security_rules_with_decision_blocking(
++        &wb,
++        id_b,
++        RuntimeSecurityEventType::HttpRequest,
++        &rules,
++        &event,
++        now,
++    )
++    .expect("blocking decision succeeds");
++    wb.flush().await;
++    wb.shutdown_blocking();
++
++    assert_eq!(async_emission.emitted, blocking_emission.emitted);
++    assert_eq!(async_emission.enforcement.action, blocking_emission.enforcement.action);
++    assert_eq!(
++        async_emission.enforcement.rule_id,
++        blocking_emission.enforcement.rule_id
++    );
++    assert_eq!(async_emission.enforcement.reason, blocking_emission.enforcement.reason);
++    assert!(async_emission.enforcement.ask_id.is_some());
++    assert!(blocking_emission.enforcement.ask_id.is_some());
++    assert_eq!(decision_transition(&db_a), decision_transition(&db_b));
++
++    let closed = capsem_logger::DbWriter::open_in_memory(16).unwrap();
++    closed.shutdown_blocking();
++    let err_blocking = emit_matching_security_rules_with_decision_blocking(
++        &closed,
++        SecurityEventId::new_uuid4(),
++        RuntimeSecurityEventType::HttpRequest,
++        &rules,
++        &event,
++        now,
++    )
++    .unwrap_err();
++    assert!(err_blocking.contains("security decision row"), "{err_blocking}");
++}
++
++#[tokio::test]
++async fn file_and_process_exec_boundaries_fail_closed_when_primary_admission_is_refused() {
++    let closed = capsem_logger::DbWriter::open_in_memory(16).unwrap();
++    closed.shutdown_blocking();
++
++    let file_rules = rule(
++        "block_export",
++        "block",
++        "export blocked",
++        r#"file.export.path == "/workspace/secret.txt""#,
++    );
++    let file_policy = policy_of(&[("dummy_post_allow", SecurityPluginMode::Block, DetectionLevel::Critical)]);
++    let file_res = emit_explicit_file_security_write_and_rules_with_plugins(
++        &closed,
++        &file_rules,
++        file_policy.clone(),
++        ExplicitFileSecurityEvent {
++            action: FileAction::Exported,
++            path: "/workspace/secret.txt".into(),
++            size: Some(4),
++            content: Some("data".into()),
++            mime_type: Some("text/plain".into()),
++            trace_id: Some("trace_closed_file".into()),
++            credential_ref: None,
++        },
++    )
++    .await
++    .expect("refused primary file admission returns Ok(None)");
++    assert!(file_res.is_none());
++
++    let exec_rules = rule(
++        "block_exec",
++        "block",
++        "exec blocked",
++        r#"process.command.contains("curl")"#,
++    );
++    let exec_res = emit_process_exec_security_boundary(
++        &closed,
++        &exec_rules,
++        file_policy,
++        ExecEvent {
++            event_id: None,
++            timestamp: SystemTime::now(),
++            exec_id: 99,
++            command: "curl https://example.test".into(),
++            source: "api".into(),
++            target: capsem_proto::ipc::ExecTarget::Vm,
++            trace_id: Some("trace_closed_exec".into()),
++            process_name: None,
++            credential_ref: None,
++        },
++    )
++    .await
++    .expect("refused primary exec admission returns Ok(None)");
++    assert!(exec_res.is_none());
++}
++
++#[tokio::test]
++async fn file_boundary_orders_preprocess_rule_then_postprocess_and_records_rule_previous_decision() {
++    let rules = rule(
++        "file_export_seen",
++        "allow",
++        "export observed",
++        r#"file.export.path == "/workspace/eicar.txt""#,
++    );
++    let policy = policy_of(&[
++        ("dummy_pre_eicar", SecurityPluginMode::Rewrite, DetectionLevel::High),
++        ("dummy_post_allow", SecurityPluginMode::Block, DetectionLevel::Critical),
++    ]);
++    let (_tmp, db_path, writer) = open_db();
++    let emission = emit_explicit_file_security_write_and_rules_with_plugins(
++        &writer,
++        &rules,
++        policy,
++        ExplicitFileSecurityEvent {
++            action: FileAction::Exported,
++            path: "/workspace/eicar.txt".into(),
++            size: Some(DUMMY_EICAR_TEST_STRING.len() as u64),
++            content: Some(DUMMY_EICAR_TEST_STRING.into()),
++            mime_type: Some("text/plain".into()),
++            trace_id: Some("trace_file_order".into()),
++            credential_ref: None,
++        },
++    )
++    .await
++    .expect("boundary evaluates")
++    .expect("primary file row admitted");
++
++    let expected = vec![
++        "dummy_pre_eicar".to_string(),
++        "profiles.rules.file_export_seen".to_string(),
++        "dummy_post_allow".to_string(),
++    ];
++    assert_eq!(detection_ids(&emission.event), expected);
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++
++    writer.flush().await;
++    writer.shutdown_blocking();
++
++    assert_eq!(
++        decision_transition(&db_path),
++        ("allow".into(), "allow".into(), "allow".into())
++    );
++    let archived: serde_json::Value = serde_json::from_str(
++        &decision_ledger::archived_payload_of(&db_path, "security_rule_events", emission.event_id.as_str()).await,
++    )
++    .unwrap();
++    let stored_ids: Vec<&str> = archived["detections"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .map(|d| d["rule_id"].as_str().or_else(|| d["plugin_id"].as_str()).unwrap())
++        .collect();
++    assert_eq!(
++        stored_ids,
++        vec!["dummy_pre_eicar", "profiles.rules.file_export_seen", "dummy_post_allow"]
++    );
++    assert_eq!(archived["decision"]["effective"], "block");
++}
++
++#[tokio::test]
++async fn process_exec_boundary_orders_rule_before_postprocess_and_keeps_block_reason() {
++    let make_exec = |exec_id| ExecEvent {
++        event_id: None,
++        timestamp: SystemTime::now(),
++        exec_id,
++        command: "curl https://example.test".into(),
++        source: "api".into(),
++        target: capsem_proto::ipc::ExecTarget::Vm,
++        trace_id: None,
++        process_name: None,
++        credential_ref: None,
++    };
++    let expr = r#"process.command.contains("curl")"#;
++    let allow_rules = rule("exec_seen", "allow", "observed", expr);
++    let block_rules = rule("exec_blocked", "block", "curl blocked", expr);
++    let ask_rules = rule("exec_ask", "ask", "needs approval", expr);
++    let post_block_pol = policy_of(&[("dummy_post_allow", SecurityPluginMode::Block, DetectionLevel::Critical)]);
++    let post_allow_pol = policy_of(&[(
++        "dummy_post_allow",
++        SecurityPluginMode::Allow,
++        DetectionLevel::Informational,
++    )]);
++
++    let (_ta, db_a, wa) = open_db();
++    let post_block = emit_process_exec_security_boundary(&wa, &allow_rules, post_block_pol.clone(), make_exec(1))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(post_block.enforcement.action, SecurityEnforcementAction::Block);
++    assert_eq!(
++        detection_ids(&post_block.event),
++        vec!["profiles.rules.exec_seen", "dummy_post_allow"]
++    );
++    wa.flush().await;
++    wa.shutdown_blocking();
++    assert_eq!(
++        decision_transition(&db_a),
++        ("allow".into(), "allow".into(), "allow".into())
++    );
++
++    let (_tb, _, wb) = open_db();
++    let rule_block = emit_process_exec_security_boundary(&wb, &block_rules, post_allow_pol, make_exec(2))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(rule_block.enforcement.action, SecurityEnforcementAction::Block);
++    assert_eq!(rule_block.enforcement.reason.as_deref(), Some("curl blocked"));
++    assert_eq!(
++        detection_ids(&rule_block.event),
++        vec!["profiles.rules.exec_blocked", "dummy_post_allow"]
++    );
++    wb.shutdown_blocking();
++
++    let (_tc, db_c, wc) = open_db();
++    let ask_overridden = emit_process_exec_security_boundary(&wc, &ask_rules, post_block_pol, make_exec(3))
++        .await
++        .unwrap()
++        .unwrap();
++    assert_eq!(ask_overridden.enforcement.action, SecurityEnforcementAction::Block);
++    assert!(ask_overridden.enforcement.ask_id.is_none());
++    wc.flush().await;
++    wc.shutdown_blocking();
++    let conn = rusqlite::Connection::open(&db_c).unwrap();
++    let pending_asks: i64 = conn
++        .query_row("SELECT count(*) FROM security_ask_events", [], |row| row.get(0))
++        .unwrap();
++    assert_eq!(pending_asks, 0);
++}
++
++#[tokio::test]
++async fn registry_emitters_expose_rule_detections_and_decision_to_later_stages() {
++    let rules = rule("ask_export", "ask", "needs approval", "has(file.export.path)");
++    let event = SecurityEvent::new(RuntimeSecurityEventType::FileExport).with_file(FileSecurityEvent {
++        export_path: Some("/workspace/out.txt".into()),
++        ..Default::default()
++    });
++    let expected = vec![
++        (SecurityPluginStage::Preprocess, vec![], SecurityDecisionKind::Allow),
++        (
++            SecurityPluginStage::Postprocess,
++            vec!["rec_pre".into(), "profiles.rules.ask_export".into()],
++            SecurityDecisionKind::Ask,
++        ),
++        (
++            SecurityPluginStage::Logging,
++            vec!["rec_pre".into(), "profiles.rules.ask_export".into(), "rec_post".into()],
++            SecurityDecisionKind::Block,
++        ),
++    ];
++    for is_async in [true, false] {
++        let seen = Arc::new(Mutex::new(Vec::new()));
++        let policy = policy_of(&[
++            ("rec_pre", SecurityPluginMode::Allow, DetectionLevel::Low),
++            ("rec_post", SecurityPluginMode::Block, DetectionLevel::High),
++            ("rec_log", SecurityPluginMode::Rewrite, DetectionLevel::Informational),
++        ]);
++        let mut registry = SecurityActionRegistry::new().with_plugin_policy(policy);
++        for (id, stage) in [
++            ("rec_pre", SecurityPluginStage::Preprocess),
++            ("rec_post", SecurityPluginStage::Postprocess),
++            ("rec_log", SecurityPluginStage::Logging),
++        ] {
++            let plugin = RecordingStagePlugin {
++                id,
++                stage,
++                seen: Arc::clone(&seen),
++            };
++            registry = registry.register_plugin(plugin).unwrap();
++        }
++        let (_tmp, _, writer) = open_db();
++        let target = RuleEmissionTarget::new(
++            &writer,
++            SecurityEventId::new_uuid4(),
++            RuntimeSecurityEventType::FileExport,
++            current_unix_ms(),
++        );
++        let emission = if is_async {
++            emit_matching_security_rules_with_registry(target, &rules, &registry, &event, "file boundary").await
++        } else {
++            emit_matching_security_rules_with_registry_blocking(target, &rules, &registry, &event, "file boundary")
++        }
++        .unwrap();
++        writer.shutdown_blocking();
++        assert_eq!(*seen.lock().unwrap(), expected, "is_async={is_async}");
++        assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    }
++}
+diff --git a/crates/capsem-core/src/security_engine/rule_emission.rs b/crates/capsem-core/src/security_engine/rule_emission.rs
+--- a/crates/capsem-core/src/security_engine/rule_emission.rs
++++ b/crates/capsem-core/src/security_engine/rule_emission.rs
+@@ -5,16 +5,216 @@
+ //! event whose outcome already happened keeps that outcome. The emitter
+ //! applied neither, and stored the default allow beside `rule_action =
+ //! "block"` for every blocked request (google/capsem#203).
++#![allow(unexpected_cfgs)]
++
+ use super::*;
++#[cfg(verus_keep_ghost)]
++use vstd::prelude::*;
++
++#[cfg(verus_keep_ghost)]
++verus! {
++    #[verifier::external_type_specification]
++    pub struct ExSecurityDecisionKind(crate::security_engine::SecurityDecisionKind);
++
++    #[verifier::external_type_specification]
++    pub struct ExSecurityEnforcementAction(crate::security_engine::SecurityEnforcementAction);
++
++    pub open spec fn re_decision_rank(kind: SecurityDecisionKind) -> nat {
++        match kind {
++            SecurityDecisionKind::Allow => 0,
++            SecurityDecisionKind::Ask => 1,
++            SecurityDecisionKind::Block => 2,
++        }
++    }
++}
+ 
+ #[cfg(test)]
+ mod tests;
+ 
++/// Target ledger identity and timestamp for pure synchronous rule-row planning.
++#[derive(Clone)]
++pub(super) struct RulePlanTarget {
++    pub(super) event_id: SecurityEventId,
++    pub(super) event_type: RuntimeSecurityEventType,
++    pub(super) timestamp_unix_ms: i64,
++}
++
++impl RulePlanTarget {
++    pub(super) const fn new(
++        event_id: SecurityEventId,
++        event_type: RuntimeSecurityEventType,
++        timestamp_unix_ms: i64,
++    ) -> Self {
++        Self {
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        }
++    }
++}
++
++/// Target ledger identity and timestamp for rule-row emission.
++pub(super) struct RuleEmissionTarget<'a> {
++    pub(super) db: &'a DbWriter,
++    pub(super) event_id: SecurityEventId,
++    pub(super) event_type: RuntimeSecurityEventType,
++    pub(super) timestamp_unix_ms: i64,
++}
++
++impl<'a> RuleEmissionTarget<'a> {
++    pub(super) const fn new(
++        db: &'a DbWriter,
++        event_id: SecurityEventId,
++        event_type: RuntimeSecurityEventType,
++        timestamp_unix_ms: i64,
++    ) -> Self {
++        Self {
++            db,
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        }
++    }
++}
++
+ /// Whether the caller enforces the rule's decision on this event.
++#[cfg_attr(verus_keep_ghost, verus_verify)]
+ #[derive(Clone, Copy, PartialEq, Eq)]
+-enum RuleRowDecision {
++pub(super) enum RuleRowDecision {
+     Enforced,
+     AsArrived,
++}
++
++/// Pending-ask rows exist only when an enforced rule requested `Ask` and
++/// post-rule plugin escalation did not raise the final verdict to `Block`.
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        out <==> (recorded == RuleRowDecision::Enforced
++            && rule_requested_ask
++            && final_action == SecurityEnforcementAction::Ask),
++        recorded == RuleRowDecision::AsArrived ==> !out,
++        final_action == SecurityEnforcementAction::Block ==> !out,
++))]
++pub(super) const fn should_emit_pending_ask(
++    recorded: RuleRowDecision,
++    rule_requested_ask: bool,
++    final_action: SecurityEnforcementAction,
++) -> bool {
++    matches!(recorded, RuleRowDecision::Enforced)
++        && rule_requested_ask
++        && matches!(final_action, SecurityEnforcementAction::Ask)
++}
++
++/// Forward plugin-originated decisions without letting a postprocess or logging
++/// `Allow` overwrite an already-blocking rule's reason.
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        out == merge_decision_kind(lhs, rhs),
++        re_decision_rank(out) >= re_decision_rank(lhs),
++        re_decision_rank(out) >= re_decision_rank(rhs),
++))]
++pub(super) const fn merge_decision_kind(lhs: SecurityDecisionKind, rhs: SecurityDecisionKind) -> SecurityDecisionKind {
++    match (lhs, rhs) {
++        (SecurityDecisionKind::Block, _) | (_, SecurityDecisionKind::Block) => SecurityDecisionKind::Block,
++        (SecurityDecisionKind::Ask, _) | (_, SecurityDecisionKind::Ask) => SecurityDecisionKind::Ask,
++        (SecurityDecisionKind::Allow, SecurityDecisionKind::Allow) => SecurityDecisionKind::Allow,
++    }
++}
++
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        re_decision_rank(out) >= re_decision_rank(pre_decision),
++        (before_post != after_post) ==> (out == merge_decision_kind(pre_decision, after_post)),
++        (before_post == after_post) ==> (out == pre_decision),
++))]
++pub(super) const fn merge_post_rule_plugin_decision(
++    pre_decision: SecurityDecisionKind,
++    before_post: SecurityDecisionKind,
++    after_post: SecurityDecisionKind,
++) -> SecurityDecisionKind {
++    if !matches!(
++        (before_post, after_post),
++        (SecurityDecisionKind::Allow, SecurityDecisionKind::Allow)
++            | (SecurityDecisionKind::Ask, SecurityDecisionKind::Ask)
++            | (SecurityDecisionKind::Block, SecurityDecisionKind::Block)
++    ) {
++        merge_decision_kind(pre_decision, after_post)
++    } else {
++        pre_decision
++    }
++}
++
++/// Plan `Preprocess -> rules.evaluate -> Postprocess -> Logging -> row planning ->
++/// plugin escalation` without touching `DbWriter`.
++pub(super) fn plan_matching_security_rules_with_registry(
++    target: RulePlanTarget,
++    rules: &SecurityRuleSet,
++    registry: &SecurityActionRegistry,
++    event: &SecurityEvent,
++    boundary: &str,
++) -> Result<(SecurityRuleEmission, Vec<WriteOp>), String> {
++    plan_rule_rows(
++        target,
++        rules,
++        event,
++        RuleRowDecision::Enforced,
++        Some((registry, boundary)),
++    )
++}
++
++/// Run `Preprocess`, evaluate CEL rules, run `Postprocess` and `Logging`, write
++/// the sanitized ledger rows, and return the plugin-escalated decision.
++pub(super) async fn emit_matching_security_rules_with_registry(
++    target: RuleEmissionTarget<'_>,
++    rules: &SecurityRuleSet,
++    registry: &SecurityActionRegistry,
++    event: &SecurityEvent,
++    boundary: &str,
++) -> Result<SecurityRuleEmission, String> {
++    emit_rule_rows(
++        target,
++        rules,
++        event,
++        RuleRowDecision::Enforced,
++        Some((registry, boundary)),
++    )
++    .await
++}
++
++/// Blocking twin of [`emit_matching_security_rules_with_registry`].
++pub(super) fn emit_matching_security_rules_with_registry_blocking(
++    target: RuleEmissionTarget<'_>,
++    rules: &SecurityRuleSet,
++    registry: &SecurityActionRegistry,
++    event: &SecurityEvent,
++    boundary: &str,
++) -> Result<SecurityRuleEmission, String> {
++    emit_rule_rows_blocking(
++        target,
++        rules,
++        event,
++        RuleRowDecision::Enforced,
++        Some((registry, boundary)),
++    )
++}
++
++fn run_post_rule_plugins(
++    registry: &SecurityActionRegistry,
++    pre_decision: SecurityDecisionKind,
++    mut event: SecurityEvent,
++) -> Result<(SecurityEvent, SecurityDecisionKind), String> {
++    let before_post = event.decision.effective;
++    event = registry
++        .apply_security_plugins(SecurityPluginStage::Postprocess, event)
++        .map_err(|error| error.to_string())?;
++    event = registry
++        .apply_security_plugins(SecurityPluginStage::Logging, event)
++        .map_err(|error| error.to_string())?;
++    let plugin_decision = merge_post_rule_plugin_decision(pre_decision, before_post, event.decision.effective);
++    Ok((event, plugin_decision))
+ }
+ 
+ /// Write the rule rows for an event whose outcome already happened -- a file
+@@ -31,13 +231,16 @@
+     timestamp_unix_ms: i64,
+ ) -> Result<usize, String> {
+     emit_rule_rows(
+-        db,
+-        event_id,
+-        event_type,
+-        rules,
+-        event,
+-        timestamp_unix_ms,
++        RuleEmissionTarget {
++            db,
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
+         RuleRowDecision::AsArrived,
++        None,
+     )
+     .await
+     .map(|emission| emission.emitted)
+@@ -54,13 +257,16 @@
+     timestamp_unix_ms: i64,
+ ) -> Result<SecurityRuleEmission, String> {
+     emit_rule_rows(
+-        db,
+-        event_id,
+-        event_type,
+-        rules,
+-        event,
+-        timestamp_unix_ms,
++        RuleEmissionTarget {
++            db,
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
+         RuleRowDecision::Enforced,
++        None,
+     )
+     .await
+ }
+@@ -75,13 +281,16 @@
+     timestamp_unix_ms: i64,
+ ) -> Result<usize, String> {
+     emit_rule_rows_blocking(
+-        db,
+-        event_id,
+-        event_type,
+-        rules,
+-        event,
+-        timestamp_unix_ms,
++        RuleEmissionTarget {
++            db,
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
+         RuleRowDecision::AsArrived,
++        None,
+     )
+     .map(|emission| emission.emitted)
+ }
+@@ -96,32 +305,69 @@
+     timestamp_unix_ms: i64,
+ ) -> Result<SecurityRuleEmission, String> {
+     emit_rule_rows_blocking(
+-        db,
++        RuleEmissionTarget {
++            db,
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
++        RuleRowDecision::Enforced,
++        None,
++    )
++}
++
++/// Pure synchronous functional core for rule-row and enforcement planning.
++///
++/// Executes `validate_network -> Preprocess -> rules.evaluate -> rule
++/// detections + decision state -> Postprocess -> Logging -> row planning ->
++/// plugin escalation`, returning the final `SecurityRuleEmission` and exact
++/// supplemental `WriteOp` sequence without touching `DbWriter`.
++pub(super) fn plan_rule_rows(
++    target: RulePlanTarget,
++    rules: &SecurityRuleSet,
++    event: &SecurityEvent,
++    recorded: RuleRowDecision,
++    plugins: Option<(&SecurityActionRegistry, &str)>,
++) -> Result<(SecurityRuleEmission, Vec<WriteOp>), String> {
++    let RulePlanTarget {
+         event_id,
+         event_type,
+-        rules,
+-        event,
+         timestamp_unix_ms,
+-        RuleRowDecision::Enforced,
+-    )
+-}
+-
+-async fn emit_rule_rows(
+-    db: &DbWriter,
+-    event_id: SecurityEventId,
+-    event_type: RuntimeSecurityEventType,
+-    rules: &SecurityRuleSet,
+-    event: &SecurityEvent,
+-    timestamp_unix_ms: i64,
+-    recorded: RuleRowDecision,
+-) -> Result<SecurityRuleEmission, String> {
++    } = target;
+     event.validate_network(event_type).map_err(|error| error.to_string())?;
++    let preprocessed = match plugins {
++        Some((registry, _)) => Some(
++            registry
++                .apply_security_plugins(SecurityPluginStage::Preprocess, event.clone())
++                .map_err(|error| error.to_string())?,
++        ),
++        None => None,
++    };
++    let event = preprocessed.as_ref().unwrap_or(event);
++    let pre_decision = event.decision.effective;
+     let evaluation = rules.evaluate(event)?;
+     let selected_rule = selected_enforcement_rule(&evaluation);
+     let mut emitted = 0;
+     let mut enriched_event = event_with_rule_detections(event, evaluation.detections());
+-    let mut enforcement = security_enforcement_decision(selected_rule, &mut enriched_event);
++    let enforcement = security_enforcement_decision(selected_rule, &mut enriched_event);
++    let rule_requested_ask = matches!(enforcement.action, SecurityEnforcementAction::Ask);
+     let mut decision_state = enriched_event.decision.clone();
++    let mut rule_previous_state = decision_state.clone();
++    if let Some(rule) = selected_rule {
++        decision_state.request(requested_decision_for_rule(rule.action));
++        if recorded == RuleRowDecision::Enforced {
++            enriched_event.decision = decision_state;
++        }
++    }
++    let plugin_decision = if let Some((registry, _)) = plugins {
++        let (updated, decision) = run_post_rule_plugins(registry, pre_decision, enriched_event)?;
++        enriched_event = updated;
++        Some(decision)
++    } else {
++        None
++    };
+     let mut rule_events = Vec::new();
+     let mut writes = Vec::new();
+     if evaluation.matched_rules().is_empty() {
+@@ -135,13 +381,10 @@
+             event_type,
+             rule,
+             &enriched_event,
+-            &mut decision_state,
++            &mut rule_previous_state,
+             timestamp_unix_ms,
+         )?;
+         writes.push(WriteOp::SecurityDecisionEvent(decision_event));
+-        if recorded == RuleRowDecision::Enforced {
+-            enriched_event.decision = decision_state.clone();
+-        }
+     }
+     for rule in evaluation.matched_rules() {
+         let rule_event = security_rule_event(event_id.clone(), event_type, rule, &enriched_event, timestamp_unix_ms)?;
+@@ -150,101 +393,113 @@
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
++    let mut emission = SecurityRuleEmission {
++        event_id: event_id.clone(),
++        emitted,
++        enforcement,
++        event: enriched_event,
++        rule_events,
++    };
++    if let (Some((_, boundary)), Some(plugin_decision)) = (plugins, plugin_decision) {
++        apply_plugin_decision_to_emission_labelled(plugin_decision, boundary, &mut emission);
++    }
++    if should_emit_pending_ask(recorded, rule_requested_ask, emission.enforcement.action) {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+         };
+         let ask_id = SecurityEventId::new_uuid4();
+         let ask_event = security_ask_pending_event(
+             ask_id.clone(),
+-            event_id.clone(),
++            event_id,
+             event_type,
+             rule,
+-            &enriched_event,
++            &emission.event,
+             timestamp_unix_ms,
+         )?;
+         writes.push(WriteOp::SecurityAskEvent(ask_event));
+-        enforcement.ask_id = Some(ask_id);
+-    }
++        emission.enforcement.ask_id = Some(ask_id);
++    }
++    Ok((emission, writes))
++}
++
++pub(super) async fn emit_planned_rule_writes(db: &DbWriter, writes: Vec<WriteOp>) -> Result<(), String> {
+     let admitted = futures::future::join_all(writes.into_iter().map(|write| emit_security_write(db, write))).await;
+     if admitted.iter().any(Option::is_none) {
+         return Err("ledger refused one or more supplemental security rows".to_string());
+     }
+-    Ok(SecurityRuleEmission {
++    Ok(())
++}
++
++fn emit_planned_rule_writes_blocking(db: &DbWriter, writes: Vec<WriteOp>) -> Result<(), String> {
++    for write in writes {
++        let error_message = match &write {
++            WriteOp::SecurityDecisionEvent(row) if row.plugin_id.is_some() => {
++                "ledger refused plugin execution evidence"
++            }
++            WriteOp::SecurityDecisionEvent(_) => "ledger refused security decision row",
++            WriteOp::SecurityRuleEvent(_) => "ledger refused security rule row",
++            WriteOp::SecurityAskEvent(_) => "ledger refused pending security ask row",
++            _ => "ledger refused supplemental security row",
++        };
++        emit_security_write_blocking(db, write).ok_or_else(|| error_message.to_string())?;
++    }
++    Ok(())
++}
++
++async fn emit_rule_rows(
++    target: RuleEmissionTarget<'_>,
++    rules: &SecurityRuleSet,
++    event: &SecurityEvent,
++    recorded: RuleRowDecision,
++    plugins: Option<(&SecurityActionRegistry, &str)>,
++) -> Result<SecurityRuleEmission, String> {
++    let RuleEmissionTarget {
++        db,
+         event_id,
+-        emitted,
+-        enforcement,
+-        event: enriched_event,
+-        rule_events,
+-    })
++        event_type,
++        timestamp_unix_ms,
++    } = target;
++    let (emission, writes) = plan_rule_rows(
++        RulePlanTarget {
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
++        recorded,
++        plugins,
++    )?;
++    emit_planned_rule_writes(db, writes).await?;
++    Ok(emission)
+ }
+ 
+ fn emit_rule_rows_blocking(
+-    db: &DbWriter,
+-    event_id: SecurityEventId,
+-    event_type: RuntimeSecurityEventType,
+-    rules: &SecurityRuleSet,
+-    event: &SecurityEvent,
+-    timestamp_unix_ms: i64,
++    target: RuleEmissionTarget<'_>,
++    rules: &SecurityRuleSet,
++    event: &SecurityEvent,
+     recorded: RuleRowDecision,
++    plugins: Option<(&SecurityActionRegistry, &str)>,
+ ) -> Result<SecurityRuleEmission, String> {
+-    event.validate_network(event_type).map_err(|error| error.to_string())?;
+-    let evaluation = rules.evaluate(event)?;
+-    let selected_rule = selected_enforcement_rule(&evaluation);
+-    let mut emitted = 0;
+-    let mut enriched_event = event_with_rule_detections(event, evaluation.detections());
+-    let mut enforcement = security_enforcement_decision(selected_rule, &mut enriched_event);
+-    let mut decision_state = enriched_event.decision.clone();
+-    let mut rule_events = Vec::new();
+-    if evaluation.matched_rules().is_empty() {
+-        if let Some(write) = plugin_execution_write(event_id.clone(), event_type, &enriched_event, timestamp_unix_ms)? {
+-            emit_security_write_blocking(db, write)
+-                .ok_or_else(|| "ledger refused plugin execution evidence".to_string())?;
+-        }
+-    }
+-    if let Some(rule) = selected_rule {
+-        emit_security_decision_transition_blocking(
+-            db,
+-            event_id.clone(),
+-            event_type,
+-            rule,
+-            &enriched_event,
+-            &mut decision_state,
+-            timestamp_unix_ms,
+-        )?;
+-        if recorded == RuleRowDecision::Enforced {
+-            enriched_event.decision = decision_state.clone();
+-        }
+-    }
+-    for rule in evaluation.matched_rules() {
+-        let rule_event = security_rule_event(event_id.clone(), event_type, rule, &enriched_event, timestamp_unix_ms)?;
+-        trace_security_rule_match(&rule_event, rule);
+-        emit_security_write_blocking(db, WriteOp::SecurityRuleEvent(rule_event.clone()))
+-            .ok_or_else(|| "ledger refused security rule row".to_string())?;
+-        rule_events.push(rule_event);
+-        emitted += 1;
+-    }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
+-        let Some(rule) = selected_rule else {
+-            return Err("ask enforcement decision did not carry a rule".to_string());
+-        };
+-        let ask_id = emit_security_ask_pending_blocking(
+-            db,
+-            event_id.clone(),
+-            event_type,
+-            rule,
+-            &enriched_event,
+-            timestamp_unix_ms,
+-        )?;
+-        enforcement.ask_id = Some(ask_id);
+-    }
+-    Ok(SecurityRuleEmission {
++    let RuleEmissionTarget {
++        db,
+         event_id,
+-        emitted,
+-        enforcement,
+-        event: enriched_event,
+-        rule_events,
+-    })
++        event_type,
++        timestamp_unix_ms,
++    } = target;
++    let (emission, writes) = plan_rule_rows(
++        RulePlanTarget {
++            event_id,
++            event_type,
++            timestamp_unix_ms,
++        },
++        rules,
++        event,
++        recorded,
++        plugins,
++    )?;
++    emit_planned_rule_writes_blocking(db, writes)?;
++    Ok(emission)
+ }
+ 
+ /// Plugin evidence must not depend on an unrelated CEL rule matching. Reuse the

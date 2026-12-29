@@ -1,0 +1,10 @@
+[package]
+name = "capsem-policy-contracts"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency plain Rust slice of Capsem rule_decision and condition kernels carrying Verus #[cfg_attr(verus_keep_ghost, ...)] contracts."
+
+# Intentionally empty: plain `cargo build` / `cargo test` / `cargo clippy`
+# pull zero Verus (`vstd` / `verus_builtin` / `verus_builtin_macros`) crates.
+[dependencies]

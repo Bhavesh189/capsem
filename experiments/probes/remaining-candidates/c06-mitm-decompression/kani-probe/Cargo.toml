@@ -1,0 +1,12 @@
+[package]
+name = "kani-mitm-decompression-probe"
+version = "0.1.0"
+edition = "2024"
+description = "C-06 Kani 0.68.0 probe on verbatim parse_gzip_header and cap_decoded from Capsem decompression_hook.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_c06_fextra_oob)',
+    'cfg(mutant_c06_cap_off_by_one)',
+] }

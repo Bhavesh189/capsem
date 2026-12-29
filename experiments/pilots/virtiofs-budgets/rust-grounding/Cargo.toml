@@ -1,0 +1,18 @@
+[package]
+name = "virtiofs-budgets-grounding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+capsem-config = { path = "../../../../capsem/crates/capsem-config" }
+capsem-core = { path = "../../../../capsem/crates/capsem-core" }
+virtiofs-budgets-kani = { path = "../kani-harnesses" }
+libc = "0.2"
+sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1"
+
+[patch.crates-io]
+vte = { path = "../../../../capsem/third_party/rust/vte" }

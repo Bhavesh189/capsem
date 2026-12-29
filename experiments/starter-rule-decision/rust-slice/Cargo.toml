@@ -1,0 +1,8 @@
+[package]
+name = "rule_decision_core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure safe-Rust extraction slice of Capsem's security_engine/rule_decision.rs for Charon/Aeneas translation."
+
+[lib]
+path = "src/lib.rs"

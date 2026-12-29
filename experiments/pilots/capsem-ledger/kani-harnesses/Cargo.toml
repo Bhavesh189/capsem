@@ -1,0 +1,15 @@
+[package]
+name = "capsem-ledger-kani"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_allow_relative_path)',
+    'cfg(mutant_allow_wrong_filename)',
+    'cfg(mutant_skip_reserved_bytes)',
+    'cfg(mutant_allow_zero_client_id)',
+    'cfg(mutant_allow_duplicate_after_exit)',
+] }

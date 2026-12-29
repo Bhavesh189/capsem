@@ -1,0 +1,14 @@
+[package]
+name = "capsem-network-switch-grounding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+capsem-network = { path = "../../../../capsem/crates/capsem-network" }
+capsem-proto = { path = "../../../../capsem/crates/capsem-proto" }
+capsem-network-switch-kani = { path = "../kani-harnesses" }
+sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1"

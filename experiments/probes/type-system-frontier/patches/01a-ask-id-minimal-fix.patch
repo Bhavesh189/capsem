@@ -1,0 +1,181 @@
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+index 3686934a13..8133bb1fe0 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+@@ -860,6 +860,7 @@ async fn evaluate_mcp_security_event(
+             let (current_rules, current_plugins) = endpoint.policy_snapshot();
+             if !Arc::ptr_eq(&rules, &current_rules) || !Arc::ptr_eq(&plugin_policy, &current_plugins) {
+                 evaluation.enforcement.action = SecurityEnforcementAction::Block;
++                evaluation.enforcement.ask_id = None;
+                 evaluation.enforcement.reason = Some("MCP policy changed while approval was pending".into());
+             }
+         }
+diff --git a/crates/capsem-core/src/net/proxy_engine.rs b/crates/capsem-core/src/net/proxy_engine.rs
+index a5464d26ef..2700baf2a5 100644
+--- a/crates/capsem-core/src/net/proxy_engine.rs
++++ b/crates/capsem-core/src/net/proxy_engine.rs
+@@ -187,6 +187,7 @@ pub(crate) async fn evaluate_registered(
+             .map_err(SecurityActionError::new)?;
+             if self.policy.snapshot().digest() != snapshot.digest() {
+                 evaluation.enforcement.action = crate::security_engine::SecurityEnforcementAction::Block;
++                evaluation.enforcement.ask_id = None;
+                 evaluation.event.decision.effective = crate::security_engine::SecurityDecisionKind::Block;
+                 evaluation.enforcement.reason = Some("policy changed while approval was pending".into());
+             }
+diff --git a/crates/capsem-core/src/security_engine/mod.rs b/crates/capsem-core/src/security_engine/mod.rs
+index b4a73889d2..265313b43b 100644
+--- a/crates/capsem-core/src/security_engine/mod.rs
++++ b/crates/capsem-core/src/security_engine/mod.rs
+@@ -132,9 +132,8 @@ async fn emit_security_boundary_with_plugins(
+ 
+ /// Raise an emission's enforcement to the decision the plugin stages produced.
+ ///
+-/// Rules and plugins share the escalate-only decision rail, so this can only
+-/// tighten: a plugin never talks a blocking rule down. The label names the
+-/// boundary in the reason the user eventually reads.
++/// Rules and plugins share the escalate-only decision rail, so this only
++/// tightens; `boundary` names the rail in the user-facing reason.
+ fn apply_plugin_decision_to_emission_labelled(
+     plugin_decision: SecurityDecisionKind,
+     boundary: &str,
+@@ -150,6 +149,7 @@ fn apply_plugin_decision_to_emission_labelled(
+         }
+         SecurityDecisionKind::Block => {
+             emission.enforcement.action = SecurityEnforcementAction::Block;
++            emission.enforcement.ask_id = None;
+             emission.enforcement.reason = Some(format!("{boundary} blocked by plugin"));
+         }
+     }
+diff --git a/crates/capsem-core/src/security_engine/network/ledger.rs b/crates/capsem-core/src/security_engine/network/ledger.rs
+index a31e813b7a..50be8ab1a9 100644
+--- a/crates/capsem-core/src/security_engine/network/ledger.rs
++++ b/crates/capsem-core/src/security_engine/network/ledger.rs
+@@ -71,7 +71,14 @@ pub async fn evaluate_and_record(
+             emit_matching_security_rules_with_decision(&self.db, id, event.event_type, &rules, &event, timestamp)
+                 .await
+                 .map_err(SecurityActionError::new)?;
+-        decision.ask_id = emission.enforcement.ask_id;
++        decision.ask_id = if matches!(
++            decision.action,
++            crate::security_engine::SecurityEnforcementAction::Ask
++        ) {
++            emission.enforcement.ask_id
++        } else {
++            None
++        };
+         Ok(decision)
+     }
+ }
+diff --git a/crates/capsem-core/src/security_engine/rule_decision.rs b/crates/capsem-core/src/security_engine/rule_decision.rs
+index 86f812b365..e5d569867e 100644
+--- a/crates/capsem-core/src/security_engine/rule_decision.rs
++++ b/crates/capsem-core/src/security_engine/rule_decision.rs
+@@ -41,7 +41,10 @@ pub(super) fn apply_event_decision_to_enforcement(
+     enforcement: &mut SecurityEnforcementDecision,
+ ) {
+     match event.decision.effective {
+-        SecurityDecisionKind::Block => enforcement.action = SecurityEnforcementAction::Block,
++        SecurityDecisionKind::Block => {
++            enforcement.action = SecurityEnforcementAction::Block;
++            enforcement.ask_id = None;
++        }
+         SecurityDecisionKind::Ask => {
+             if matches!(enforcement.action, SecurityEnforcementAction::Allow) {
+                 enforcement.action = SecurityEnforcementAction::Ask;
+diff --git a/crates/capsem-core/src/security_engine/rule_emission.rs b/crates/capsem-core/src/security_engine/rule_emission.rs
+index 066c70f594..ea71b7ac84 100644
+--- a/crates/capsem-core/src/security_engine/rule_emission.rs
++++ b/crates/capsem-core/src/security_engine/rule_emission.rs
+@@ -150,6 +150,10 @@ async fn emit_rule_rows(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++        enforcement.ask_id = None;
++    }
+     if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+@@ -224,6 +228,10 @@ fn emit_rule_rows_blocking(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++        enforcement.ask_id = None;
++    }
+     if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+diff --git a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+index 7842152e96..0ce1f51137 100644
+--- a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
++++ b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+@@ -309,6 +309,54 @@ async fn process_exec_boundary_honors_a_blocking_plugin() {
+     writer.shutdown_blocking();
+ }
+ 
++#[tokio::test]
++async fn process_exec_boundary_blocking_plugin_on_ask_rule_leaves_no_pending_ask() {
++    let tmp = tempfile::tempdir().unwrap();
++    let db_path = tmp.path().join("session.db");
++    let writer = capsem_logger::DbWriter::open(&db_path, 32).unwrap();
++    let rules = exec_boundary_rules("ask");
++    let mut plugin_policy = BTreeMap::new();
++    plugin_policy.insert(
++        "dummy_post_allow".to_string(),
++        SecurityPluginConfig {
++            mode: SecurityPluginMode::Block,
++            detection_level: crate::net::policy_config::DetectionLevel::Critical,
++            content: Default::default(),
++        },
++    );
++
++    let emission = emit_process_exec_security_boundary(
++        &writer,
++        &rules,
++        plugin_policy,
++        exec_event(11, "curl https://evil.test"),
++    )
++    .await
++    .expect("boundary evaluates")
++    .expect("boundary writes a primary row");
++
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    assert!(
++        emission.enforcement.ask_id.is_none(),
++        "a blocked emission must never carry a stale ask_id"
++    );
++
++    writer.flush().await;
++    writer.shutdown_blocking();
++    let conn = rusqlite::Connection::open(&db_path).unwrap();
++    let pending: i64 = conn
++        .query_row(
++            "SELECT count(*) FROM security_ask_events WHERE status = 'pending'",
++            [],
++            |row| row.get(0),
++        )
++        .unwrap();
++    assert_eq!(
++        pending, 0,
++        "an operation already blocked by a plugin must not leave an unresolvable pending ask"
++    );
++}
++
+ fn allow_everything_file_rules() -> SecurityRuleSet {
+     let profile = SecurityRuleProfile::parse_toml(
+         r#"
+diff --git a/crates/capsem-process/src/vsock/exec_dispatch.rs b/crates/capsem-process/src/vsock/exec_dispatch.rs
+index 41298bb65a..b9f67bc76e 100644
+--- a/crates/capsem-process/src/vsock/exec_dispatch.rs
++++ b/crates/capsem-process/src/vsock/exec_dispatch.rs
+@@ -121,6 +121,7 @@ async fn dispatch_original(
+                 || !Arc::ptr_eq(&plugins, &self.plugins.read().unwrap())
+             {
+                 emission.enforcement.action = capsem_core::security_engine::SecurityEnforcementAction::Block;
++                emission.enforcement.ask_id = None;
+                 emission.event.decision.effective = capsem_core::security_engine::SecurityDecisionKind::Block;
+                 emission.enforcement.reason = Some("policy changed while execution was pending".into());
+             }

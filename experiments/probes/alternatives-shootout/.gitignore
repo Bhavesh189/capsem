@@ -1,0 +1,4 @@
+lean-oracle/.lake/
+lean-oracle/lake-manifest.json
+rust-bridge/target/
+rust-bridge/Cargo.lock

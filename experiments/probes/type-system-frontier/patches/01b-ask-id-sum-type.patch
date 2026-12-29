@@ -1,0 +1,719 @@
+diff --git a/config/gate.toml b/config/gate.toml
+index 366962a53c..d6992dabde 100644
+--- a/config/gate.toml
++++ b/config/gate.toml
+@@ -1220,7 +1220,7 @@ must_stay_below_lines = 3000
+ "crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests.rs" = 2041
+ "crates/capsem-core/src/net/mitm_proxy/mod.rs" = 2124
+ "crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs" = 1549
+-"crates/capsem-core/src/security_engine/mod.rs" = 1834
++"crates/capsem-core/src/security_engine/mod.rs" = 1824
+ "crates/capsem-core/tests/mitm_integration.rs" = 1862
+ "crates/capsem-logger/src/writer/tests.rs" = 1237
+ "crates/capsem-proto/src/tests.rs" = 1262
+diff --git a/crates/capsem-core/src/container/publish/broker.rs b/crates/capsem-core/src/container/publish/broker.rs
+index a996eb17ec..36c2447268 100644
+--- a/crates/capsem-core/src/container/publish/broker.rs
++++ b/crates/capsem-core/src/container/publish/broker.rs
+@@ -94,7 +94,7 @@ pub(super) async fn serve(
+                             // setup, and once covered every path from here.
+                             reason = match action {
+                                 Action::Block => NetworkReason::Blocked,
+-                                Action::Ask => NetworkReason::ApprovalRequired,
++                                Action::Ask { .. } => NetworkReason::ApprovalRequired,
+                                 Action::Allow => NetworkReason::Unreachable,
+                             };
+                             ensure!(action == Action::Allow, "publication security decision: {action:?}");
+diff --git a/crates/capsem-core/src/container/publish/security.rs b/crates/capsem-core/src/container/publish/security.rs
+index 9e288b1285..b43a3de887 100644
+--- a/crates/capsem-core/src/container/publish/security.rs
++++ b/crates/capsem-core/src/container/publish/security.rs
+@@ -87,7 +87,7 @@ pub async fn admit_container_pull(&self, image: String, registry: String, digest
+             .context("container pull audit deadline exceeded")??;
+         match decision.action {
+             SecurityEnforcementAction::Allow => Ok(()),
+-            SecurityEnforcementAction::Ask => Err(ContainerPullRefused(format!(
++            SecurityEnforcementAction::Ask { .. } => Err(ContainerPullRefused(format!(
+                 "pulling container image {image} needs approval, which container setup cannot ask for"
+             ))
+             .into()),
+@@ -147,7 +147,7 @@ pub(super) async fn admit_exposure(
+             .await?;
+         match decision.action {
+             SecurityEnforcementAction::Allow => Ok(()),
+-            SecurityEnforcementAction::Ask => Err(ExposureRefused(format!(
++            SecurityEnforcementAction::Ask { .. } => Err(ExposureRefused(format!(
+                 "exposure of guest port {guest_port} needs approval, which exposure changes cannot ask for"
+             ))
+             .into()),
+diff --git a/crates/capsem-core/src/mcp/builtin_tools.rs b/crates/capsem-core/src/mcp/builtin_tools.rs
+index 8166563154..dee972208a 100644
+--- a/crates/capsem-core/src/mcp/builtin_tools.rs
++++ b/crates/capsem-core/src/mcp/builtin_tools.rs
+@@ -726,7 +726,7 @@ fn blocked_decision(reason: String) -> SecurityEnforcementDecision {
+         rule_id: None,
+         rule_name: None,
+         reason: Some(reason),
+-        ask_id: None,
++        resolved_ask_id: None,
+     }
+ }
+ 
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
+index ebcbc83c07..903e079ff2 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
+@@ -289,7 +289,7 @@ fn security_decision_projects_into_mcp_call_policy_fields() {
+         rule_id: Some("rule-42".to_string()),
+         rule_name: Some("no-exfil".to_string()),
+         reason: Some("blocked by corp policy".to_string()),
+-        ask_id: None,
++        resolved_ask_id: None,
+     };
+ 
+     let fields = McpCallPolicyFields::from(&decision);
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+index 3686934a13..70db57d697 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+@@ -846,7 +846,7 @@ async fn evaluate_mcp_security_event(
+     let result = async {
+         let mut evaluation =
+             evaluate_security_boundary(&rules, Arc::clone(&plugin_policy), event).map_err(|error| error.to_string())?;
+-        if evaluation.enforcement.action == SecurityEnforcementAction::Ask {
++        if evaluation.enforcement.action.is_ask() {
+             Box::pin(crate::security_engine::approval::enforcement::resolve_proxy(
+                 db,
+                 endpoint.approvals.as_deref(),
+@@ -879,7 +879,7 @@ async fn evaluate_mcp_security_event(
+                     rule_id: Some("security.mcp.evaluation_error".to_string()),
+                     rule_name: Some("mcp_security_evaluation_error".to_string()),
+                     reason: Some(error),
+-                    ask_id: None,
++                    resolved_ask_id: None,
+                 },
+                 None,
+             )
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
+index 45d101a83d..13a2ab38ab 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
+@@ -187,7 +187,7 @@ async fn enforce(
+         .evaluate_cancellable(&context.policy, event, body.len(), Some(cancellation))
+         .await?;
+     let denied = !evaluation.enforcement.is_allowed();
+-    let decision = if denied || evaluation.enforcement.ask_id.is_some() {
++    let decision = if denied || evaluation.enforcement.resolved_ask_id.is_some() {
+         context.decision.with_evaluation(&evaluation)
+     } else {
+         // A later unmatched/allowed response must not erase the original
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mod.rs b/crates/capsem-core/src/net/mitm_proxy/mod.rs
+index c6fe5b6a03..4ff57bbac9 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mod.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mod.rs
+@@ -822,7 +822,7 @@ async fn handle_request(
+         let rule_id = http_evaluation.enforcement.rule_id.as_deref().unwrap_or("unknown");
+         let body_text = if matches!(
+             http_evaluation.enforcement.action,
+-            crate::security_engine::SecurityEnforcementAction::Ask
++            crate::security_engine::SecurityEnforcementAction::Ask { .. }
+         ) {
+             format!("capsem: HTTP request requires approval by security rule: {rule_id}\n")
+         } else {
+diff --git a/crates/capsem-core/src/net/proxy_engine.rs b/crates/capsem-core/src/net/proxy_engine.rs
+index a5464d26ef..5a99674e16 100644
+--- a/crates/capsem-core/src/net/proxy_engine.rs
++++ b/crates/capsem-core/src/net/proxy_engine.rs
+@@ -171,7 +171,7 @@ pub(crate) async fn evaluate_registered(
+             crate::security_engine::evaluate_security_boundary_with_credentials(&rules, plugins, credentials, event)
+         })
+         .await??;
+-        if evaluation.enforcement.action == crate::security_engine::SecurityEnforcementAction::Ask {
++        if evaluation.enforcement.action.is_ask() {
+             let held_bytes = crate::security_engine::approval::enforcement::held_bytes(&evaluation.event)
+                 .saturating_add(retained_bytes);
+             crate::security_engine::approval::enforcement::resolve_proxy(
+diff --git a/crates/capsem-core/src/security_engine/approval/enforcement.rs b/crates/capsem-core/src/security_engine/approval/enforcement.rs
+index d09e4b3a91..f80249fc46 100644
+--- a/crates/capsem-core/src/security_engine/approval/enforcement.rs
++++ b/crates/capsem-core/src/security_engine/approval/enforcement.rs
+@@ -20,7 +20,7 @@ pub async fn resolve_emission_registered(
+     held_bytes: usize,
+     registered: Option<tokio::sync::oneshot::Sender<capsem_proto::approval::ApprovalRegistration>>,
+ ) -> Result<(), String> {
+-    if emission.enforcement.action != SecurityEnforcementAction::Ask {
++    if !emission.enforcement.action.is_ask() {
+         return Ok(());
+     }
+     let outcome = if let Some(capability) = capability {
+@@ -46,7 +46,7 @@ pub(crate) async fn resolve_proxy(
+     cancellation: Option<&tokio_util::sync::CancellationToken>,
+     registered: Option<tokio::sync::oneshot::Sender<capsem_proto::approval::ApprovalRegistration>>,
+ ) -> Result<(), String> {
+-    if evaluation.enforcement.action != SecurityEnforcementAction::Ask {
++    if !evaluation.enforcement.action.is_ask() {
+         return Ok(());
+     }
+     let event_id = SecurityEventId::new_uuid4();
+@@ -65,7 +65,7 @@ pub(crate) async fn resolve_proxy(
+         &evaluation.event,
+         super::super::current_unix_ms(),
+     )?;
+-    evaluation.enforcement.ask_id = Some(ask_id);
++    evaluation.enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     // No upstream descriptor or side effect exists here. Persist the pending
+     // event before the coordinator can offer a decision to a client.
+     super::super::emission::emit_security_write_with(WriteOp::SecurityAskEvent(pending), |op| ledger.write(op)).await?;
+@@ -98,8 +98,8 @@ fn request(
+ ) -> Result<ApprovalRequest, String> {
+     let request = ApprovalRequest {
+         ask_id: enforcement
+-            .ask_id
+-            .as_ref()
++            .action
++            .ask_id()
+             .ok_or("missing original approval id")?
+             .as_str()
+             .into(),
+@@ -166,10 +166,11 @@ fn apply(
+     outcome: ApprovalOutcome,
+ ) -> Result<(), String> {
+     let ask_id = enforcement
+-        .ask_id
+-        .as_ref()
++        .action
++        .ask_id()
+         .ok_or("missing original approval id")?
+-        .as_str();
++        .as_str()
++        .to_owned();
+     let allowed = outcome.is_allowed() && event.decision.effective == SecurityDecisionKind::Ask;
+     let status = if allowed {
+         SecurityAskStatus::Approved
+@@ -178,7 +179,7 @@ fn apply(
+     };
+     *enforcement = enforcement
+         .with_ask_resolution(
+-            ask_id,
++            &ask_id,
+             status,
+             Some(if allowed {
+                 "human approved original operation"
+diff --git a/crates/capsem-core/src/security_engine/approval/tests.rs b/crates/capsem-core/src/security_engine/approval/tests.rs
+index 81b2295d54..3d88c539b5 100644
+--- a/crates/capsem-core/src/security_engine/approval/tests.rs
++++ b/crates/capsem-core/src/security_engine/approval/tests.rs
+@@ -105,11 +105,13 @@ async fn unresolved_original_emission_is_blocked_without_a_capability() {
+         event,
+         rule_events: vec![],
+         enforcement: SecurityEnforcementDecision {
+-            action: SecurityEnforcementAction::Ask,
++            action: SecurityEnforcementAction::Ask {
++                ask_id: Some(SecurityEventId::new_uuid4()),
++            },
+             rule_id: Some("test.ask".into()),
+             rule_name: Some("Ask".into()),
+             reason: None,
+-            ask_id: Some(SecurityEventId::new_uuid4()),
++            resolved_ask_id: None,
+         },
+     };
+     resolve_emission(&db, None, &mut emission, 0).await.unwrap();
+diff --git a/crates/capsem-core/src/security_engine/mod.rs b/crates/capsem-core/src/security_engine/mod.rs
+index b4a73889d2..3cbf2630a9 100644
+--- a/crates/capsem-core/src/security_engine/mod.rs
++++ b/crates/capsem-core/src/security_engine/mod.rs
+@@ -144,7 +144,7 @@ fn apply_plugin_decision_to_emission_labelled(
+         SecurityDecisionKind::Allow => {}
+         SecurityDecisionKind::Ask => {
+             if emission.enforcement.is_allowed() {
+-                emission.enforcement.action = SecurityEnforcementAction::Ask;
++                emission.enforcement.action = SecurityEnforcementAction::Ask { ask_id: None };
+                 emission.enforcement.reason = Some(format!("{boundary} requires plugin approval"));
+             }
+         }
+@@ -538,7 +538,7 @@ pub struct SecurityEnforcementDecision {
+     pub rule_id: Option<String>,
+     pub rule_name: Option<String>,
+     pub reason: Option<String>,
+-    pub ask_id: Option<SecurityEventId>,
++    pub resolved_ask_id: Option<SecurityEventId>,
+ }
+ 
+ impl SecurityEnforcementDecision {
+@@ -548,7 +548,7 @@ pub fn allow() -> Self {
+             rule_id: None,
+             rule_name: None,
+             reason: None,
+-            ask_id: None,
++            resolved_ask_id: None,
+         }
+     }
+ 
+@@ -556,20 +556,19 @@ pub fn is_allowed(&self) -> bool {
+         matches!(self.action, SecurityEnforcementAction::Allow)
+     }
+ 
+-    /// Apply an ask's resolution. It takes the three things it reads rather
+-    /// than a whole `SecurityAskEvent`: a recorded resolution keeps no payload.
++    /// Apply an ask's resolution, consuming `Ask { ask_id }` into `resolved_ask_id`.
+     pub fn with_ask_resolution(
+         &self,
+         ask_id: &str,
+         status: SecurityAskStatus,
+         reason: Option<&str>,
+     ) -> Result<Self, SecurityActionError> {
+-        if !matches!(self.action, SecurityEnforcementAction::Ask) {
++        let SecurityEnforcementAction::Ask { ask_id: pending_id } = &self.action else {
+             return Err(SecurityActionError::new(
+                 "only ask enforcement decisions can consume ask resolutions",
+             ));
+-        }
+-        if self.ask_id.as_ref().map(SecurityEventId::as_str) != Some(ask_id) {
++        };
++        if pending_id.as_ref().map(SecurityEventId::as_str) != Some(ask_id) {
+             return Err(SecurityActionError::new(format!(
+                 "ask resolution '{ask_id}' does not match enforcement ask id"
+             )));
+@@ -586,15 +585,15 @@ pub fn with_ask_resolution(
+             rule_id: self.rule_id.clone(),
+             rule_name: self.rule_name.clone(),
+             reason: reason.map(str::to_string).or_else(|| self.reason.clone()),
+-            ask_id: self.ask_id.clone(),
++            resolved_ask_id: pending_id.clone(),
+         })
+     }
+ }
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum SecurityEnforcementAction {
+     Allow,
+-    Ask,
++    Ask { ask_id: Option<SecurityEventId> },
+     Block,
+ }
+ 
+@@ -1553,15 +1552,6 @@ fn json_string(value: Option<&serde_json::Value>) -> Option<PolicySubjectValue<'
+     value.map(|value| PolicySubjectValue::String(Cow::Owned(value.to_string())))
+ }
+ 
+-impl SecurityEnforcementAction {
+-    pub const fn as_str(self) -> &'static str {
+-        match self {
+-            Self::Allow => "allow",
+-            Self::Ask => "ask",
+-            Self::Block => "block",
+-        }
+-    }
+-}
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct SecurityActionError {
+diff --git a/crates/capsem-core/src/security_engine/network/ledger.rs b/crates/capsem-core/src/security_engine/network/ledger.rs
+index a31e813b7a..ca402d0786 100644
+--- a/crates/capsem-core/src/security_engine/network/ledger.rs
++++ b/crates/capsem-core/src/security_engine/network/ledger.rs
+@@ -71,7 +71,9 @@ pub async fn evaluate_and_record(
+             emit_matching_security_rules_with_decision(&self.db, id, event.event_type, &rules, &event, timestamp)
+                 .await
+                 .map_err(SecurityActionError::new)?;
+-        decision.ask_id = emission.enforcement.ask_id;
++        if decision.action.is_ask() {
++            decision.action = emission.enforcement.action;
++        }
+         Ok(decision)
+     }
+ }
+diff --git a/crates/capsem-core/src/security_engine/network/tests.rs b/crates/capsem-core/src/security_engine/network/tests.rs
+index e071124278..fb95c374cf 100644
+--- a/crates/capsem-core/src/security_engine/network/tests.rs
++++ b/crates/capsem-core/src/security_engine/network/tests.rs
+@@ -190,7 +190,7 @@ fn network_authorization_retains_plugin_escalation_and_default_deny() {
+ fn network_authorization_retains_plugin_escalation_and_default_deny() {
+     for (text, mode, expected) in [
+         (ALLOW_REDIS, SecurityPluginMode::Allow, SecurityEnforcementAction::Allow),
+-        (ALLOW_REDIS, SecurityPluginMode::Ask, SecurityEnforcementAction::Ask),
++        (ALLOW_REDIS, SecurityPluginMode::Ask, SecurityEnforcementAction::Ask { ask_id: None }),
+         (ALLOW_REDIS, SecurityPluginMode::Block, SecurityEnforcementAction::Block),
+         ("", SecurityPluginMode::Allow, SecurityEnforcementAction::Block),
+     ] {
+diff --git a/crates/capsem-core/src/security_engine/rule_decision.rs b/crates/capsem-core/src/security_engine/rule_decision.rs
+index 86f812b365..dcd17b9e1a 100644
+--- a/crates/capsem-core/src/security_engine/rule_decision.rs
++++ b/crates/capsem-core/src/security_engine/rule_decision.rs
+@@ -44,7 +44,7 @@ pub(super) fn apply_event_decision_to_enforcement(
+         SecurityDecisionKind::Block => enforcement.action = SecurityEnforcementAction::Block,
+         SecurityDecisionKind::Ask => {
+             if matches!(enforcement.action, SecurityEnforcementAction::Allow) {
+-                enforcement.action = SecurityEnforcementAction::Ask;
++                enforcement.action = SecurityEnforcementAction::Ask { ask_id: None };
+             }
+         }
+         SecurityDecisionKind::Allow => {}
+@@ -84,7 +84,7 @@ pub(super) fn security_enforcement_decision(
+     SecurityEnforcementDecision {
+         action: match rule.action {
+             SecurityRuleAction::Allow => SecurityEnforcementAction::Allow,
+-            SecurityRuleAction::Ask => SecurityEnforcementAction::Ask,
++            SecurityRuleAction::Ask => SecurityEnforcementAction::Ask { ask_id: None },
+             SecurityRuleAction::Block => SecurityEnforcementAction::Block,
+             SecurityRuleAction::Preprocess | SecurityRuleAction::Rewrite | SecurityRuleAction::Postprocess => {
+                 SecurityEnforcementAction::Allow
+@@ -93,6 +93,27 @@ pub(super) fn security_enforcement_decision(
+         rule_id: Some(rule.rule_id.clone()),
+         rule_name: Some(rule.name.clone()),
+         reason: rule.reason.clone(),
+-        ask_id: None,
++        resolved_ask_id: None,
++    }
++}
++
++impl SecurityEnforcementAction {
++    pub const fn is_ask(&self) -> bool {
++        matches!(self, Self::Ask { .. })
++    }
++
++    pub const fn ask_id(&self) -> Option<&SecurityEventId> {
++        match self {
++            Self::Ask { ask_id } => ask_id.as_ref(),
++            Self::Allow | Self::Block => None,
++        }
++    }
++
++    pub const fn as_str(&self) -> &'static str {
++        match self {
++            Self::Allow => "allow",
++            Self::Ask { .. } => "ask",
++            Self::Block => "block",
++        }
+     }
+ }
+diff --git a/crates/capsem-core/src/security_engine/rule_emission.rs b/crates/capsem-core/src/security_engine/rule_emission.rs
+index 066c70f594..c70497d24e 100644
+--- a/crates/capsem-core/src/security_engine/rule_emission.rs
++++ b/crates/capsem-core/src/security_engine/rule_emission.rs
+@@ -150,7 +150,10 @@ async fn emit_rule_rows(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++    }
++    if recorded == RuleRowDecision::Enforced && enforcement.action.is_ask() {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+         };
+@@ -164,7 +167,7 @@ async fn emit_rule_rows(
+             timestamp_unix_ms,
+         )?;
+         writes.push(WriteOp::SecurityAskEvent(ask_event));
+-        enforcement.ask_id = Some(ask_id);
++        enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     }
+     let admitted = futures::future::join_all(writes.into_iter().map(|write| emit_security_write(db, write))).await;
+     if admitted.iter().any(Option::is_none) {
+@@ -224,7 +227,10 @@ fn emit_rule_rows_blocking(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++    }
++    if recorded == RuleRowDecision::Enforced && enforcement.action.is_ask() {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+         };
+@@ -236,7 +242,7 @@ fn emit_rule_rows_blocking(
+             &enriched_event,
+             timestamp_unix_ms,
+         )?;
+-        enforcement.ask_id = Some(ask_id);
++        enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     }
+     Ok(SecurityRuleEmission {
+         event_id,
+diff --git a/crates/capsem-core/src/security_engine/tests/ask_ledger.rs b/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
+index 41595ae678..7f3d3ceeb6 100644
+--- a/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
++++ b/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
+@@ -42,7 +42,7 @@ async fn proxy_pending_approval_is_flushed_and_emitted_through_shared_telemetry(
+     let reader = capsem_logger::DbReader::open(&path).unwrap();
+     let rows = reader.recent_security_ask_events(10).unwrap();
+     assert_eq!(rows.len(), 1);
+-    assert_eq!(rows[0].ask_id, evaluation.enforcement.ask_id.unwrap().as_str());
++    assert_eq!(rows[0].ask_id, evaluation.enforcement.resolved_ask_id.unwrap().as_str());
+     assert_eq!(rows[0].event_id, evaluation.approval_event_id.unwrap().as_str());
+     assert_eq!(rows[0].rule_id, "profiles.rules.ask_proxy");
+     assert_eq!(rows[0].status, capsem_logger::SecurityAskStatus::Pending);
+@@ -164,11 +164,12 @@ async fn ask_enforcement_writes_pending_and_resolution_controls_materialization(
+     .unwrap();
+ 
+     assert_eq!(emission.emitted, 1);
+-    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Ask);
++    assert!(emission.enforcement.action.is_ask());
+     let ask_id = emission
+         .enforcement
+-        .ask_id
+-        .clone()
++        .action
++        .ask_id()
++        .cloned()
+         .expect("ask decision must return ask_id");
+     let ask_rule = rules
+         .rules()
+diff --git a/crates/capsem-core/src/security_engine/tests/boundary_events.rs b/crates/capsem-core/src/security_engine/tests/boundary_events.rs
+index 41089eb92d..7d8c08214b 100644
+--- a/crates/capsem-core/src/security_engine/tests/boundary_events.rs
++++ b/crates/capsem-core/src/security_engine/tests/boundary_events.rs
+@@ -3,11 +3,13 @@ fn denied_ask_resolution_blocks_like_block() {
+ #[test]
+ fn denied_ask_resolution_blocks_like_block() {
+     let decision = SecurityEnforcementDecision {
+-        action: SecurityEnforcementAction::Ask,
++        action: SecurityEnforcementAction::Ask {
++            ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        },
+         rule_id: Some("profiles.rules.ask_openai".to_string()),
+         rule_name: Some("ask_openai".to_string()),
+         reason: None,
+-        ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        resolved_ask_id: None,
+     };
+     let denied = capsem_logger::SecurityAskEvent::pending(capsem_logger::SecurityAskPending {
+         timestamp_unix_ms: 1_789_000_000_290,
+diff --git a/crates/capsem-core/src/security_engine/tests/materialization.rs b/crates/capsem-core/src/security_engine/tests/materialization.rs
+index 190e78538b..2cdca78b85 100644
+--- a/crates/capsem-core/src/security_engine/tests/materialization.rs
++++ b/crates/capsem-core/src/security_engine/tests/materialization.rs
+@@ -76,14 +76,16 @@ fn http_materializer_requires_allow_enforcement_decision() {
+         rule_id: Some("corp.rules.block_openai".to_string()),
+         rule_name: Some("block_openai".to_string()),
+         reason: Some("blocked".to_string()),
+-        ask_id: None,
++        resolved_ask_id: None,
+     };
+     let ask = SecurityEnforcementDecision {
+-        action: SecurityEnforcementAction::Ask,
++        action: SecurityEnforcementAction::Ask {
++            ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        },
+         rule_id: Some("profiles.rules.ask_openai".to_string()),
+         rule_name: Some("ask_openai".to_string()),
+         reason: None,
+-        ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        resolved_ask_id: None,
+     };
+ 
+     let block_error = materialize_http_request_for_upstream_after_enforcement(&event, &block)
+diff --git a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+index 7842152e96..bae4ce290c 100644
+--- a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
++++ b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+@@ -43,19 +43,20 @@ fn boundary_enforcement_for(
+ 
+ #[test]
+ fn plugin_modes_escalate_the_boundary_decision_at_both_stages() {
+-    use SecurityEnforcementAction::{Allow, Ask, Block};
++    use SecurityEnforcementAction::{Allow, Block};
+     use SecurityPluginMode as Mode;
++    let ask = || SecurityEnforcementAction::Ask { ask_id: None };
+ 
+     // (rule action, plugin, mode, content, expected enforcement)
+     let matrix = [
+         // A postprocess plugin used to be read for `block` only, so `ask` was
+         // silently downgraded to `allow`.
+-        ("allow", "dummy_post_allow", Mode::Ask, "plain", Ask),
++        ("allow", "dummy_post_allow", Mode::Ask, "plain", ask()),
+         ("allow", "dummy_post_allow", Mode::Block, "plain", Block),
+         ("allow", "dummy_post_allow", Mode::Allow, "plain", Allow),
+         ("allow", "dummy_post_allow", Mode::Rewrite, "plain", Allow),
+         // A preprocess plugin has always been read for both.
+-        ("allow", "dummy_pre_eicar", Mode::Ask, "EICAR", Ask),
++        ("allow", "dummy_pre_eicar", Mode::Ask, "EICAR", ask()),
+         ("allow", "dummy_pre_eicar", Mode::Block, "EICAR", Block),
+         ("allow", "dummy_pre_eicar", Mode::Allow, "EICAR", Allow),
+         // A plugin that does not apply leaves the rule verdict alone.
+@@ -65,7 +66,7 @@ fn plugin_modes_escalate_the_boundary_decision_at_both_stages() {
+         ("block", "dummy_post_allow", Mode::Allow, "plain", Block),
+         ("block", "dummy_post_allow", Mode::Ask, "plain", Block),
+         ("block", "dummy_pre_eicar", Mode::Allow, "EICAR", Block),
+-        ("ask", "dummy_post_allow", Mode::Allow, "plain", Ask),
++        ("ask", "dummy_post_allow", Mode::Allow, "plain", ask()),
+         ("ask", "dummy_post_allow", Mode::Block, "plain", Block),
+         // A disabled plugin never runs, whatever the stage.
+         ("allow", "dummy_post_allow", Mode::Disable, "plain", Allow),
+@@ -115,7 +116,7 @@ fn postprocess_plugin_ask_is_recorded_on_the_event_and_the_decision() {
+ 
+     assert_eq!(
+         evaluation.enforcement.action,
+-        SecurityEnforcementAction::Ask,
++        SecurityEnforcementAction::Ask { ask_id: None },
+         "enforcement must agree with the decision state the plugin produced"
+     );
+     assert_eq!(evaluation.event.decision.effective, SecurityDecisionKind::Ask);
+@@ -258,9 +259,9 @@ async fn process_exec_boundary_asks_when_the_rule_asks() {
+     .expect("boundary evaluates")
+     .expect("boundary writes a primary row");
+ 
+-    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Ask);
++    assert!(emission.enforcement.action.is_ask());
+     assert!(
+-        emission.enforcement.ask_id.is_some(),
++        emission.enforcement.action.ask_id().is_some(),
+         "an asking exec boundary must leave a pending ask on the ledger"
+     );
+ 
+@@ -309,6 +310,49 @@ async fn process_exec_boundary_honors_a_blocking_plugin() {
+     writer.shutdown_blocking();
+ }
+ 
++#[tokio::test]
++async fn process_exec_boundary_blocking_plugin_on_ask_rule_leaves_no_pending_ask() {
++    let tmp = tempfile::tempdir().unwrap();
++    let db_path = tmp.path().join("session.db");
++    let writer = capsem_logger::DbWriter::open(&db_path, 32).unwrap();
++    let rules = exec_boundary_rules("ask");
++    let mut plugin_policy = BTreeMap::new();
++    plugin_policy.insert(
++        "dummy_post_allow".to_string(),
++        SecurityPluginConfig {
++            mode: SecurityPluginMode::Block,
++            detection_level: crate::net::policy_config::DetectionLevel::Critical,
++            content: Default::default(),
++        },
++    );
++
++    let emission = emit_process_exec_security_boundary(
++        &writer,
++        &rules,
++        plugin_policy,
++        exec_event(11, "curl https://evil.test"),
++    )
++    .await
++    .expect("boundary evaluates")
++    .expect("boundary writes a primary row");
++
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    assert!(emission.enforcement.action.ask_id().is_none());
++    assert!(emission.enforcement.resolved_ask_id.is_none());
++
++    writer.flush().await;
++    writer.shutdown_blocking();
++    let conn = rusqlite::Connection::open(&db_path).unwrap();
++    let pending: i64 = conn
++        .query_row(
++            "SELECT count(*) FROM security_ask_events WHERE status = 'pending'",
++            [],
++            |row| row.get(0),
++        )
++        .unwrap();
++    assert_eq!(pending, 0);
++}
++
+ fn allow_everything_file_rules() -> SecurityRuleSet {
+     let profile = SecurityRuleProfile::parse_toml(
+         r#"
+diff --git a/crates/capsem-core/src/security_engine/tests/story.rs b/crates/capsem-core/src/security_engine/tests/story.rs
+index b234bda5e0..75a3203926 100644
+--- a/crates/capsem-core/src/security_engine/tests/story.rs
++++ b/crates/capsem-core/src/security_engine/tests/story.rs
+@@ -90,8 +90,9 @@ async fn session_db_regenerates_rule_enforcement_detection_and_ask_story() {
+     .unwrap();
+     let ask_id = ask_emission
+         .enforcement
+-        .ask_id
+-        .clone()
++        .action
++        .ask_id()
++        .cloned()
+         .expect("ask decision must return ask_id");
+     let ask_rule = ask_rules
+         .rules()
+diff --git a/crates/capsem-process/src/cables.rs b/crates/capsem-process/src/cables.rs
+index 585f18fb04..5687775f71 100644
+--- a/crates/capsem-process/src/cables.rs
++++ b/crates/capsem-process/src/cables.rs
+@@ -164,8 +164,8 @@ pub(crate) async fn expect(
+         let audit = self.publisher.private_link_audit(network, address)?;
+         let action = audit.authorize().await?;
+         if action != SecurityEnforcementAction::Allow {
+-            let reason = match action {
+-                SecurityEnforcementAction::Ask => NetworkReason::ApprovalRequired,
++            let reason = match &action {
++                SecurityEnforcementAction::Ask { .. } => NetworkReason::ApprovalRequired,
+                 _ => NetworkReason::Blocked,
+             };
+             audit
+@@ -173,7 +173,7 @@ pub(crate) async fn expect(
+                 .await?;
+             anyhow::bail!(
+                 "this VM's policy {} the link",
+-                if action == SecurityEnforcementAction::Ask {
++                if action.is_ask() {
+                     "holds for approval"
+                 } else {
+                     "blocks"
+diff --git a/crates/capsem-process/src/ipc/file_boundary.rs b/crates/capsem-process/src/ipc/file_boundary.rs
+index 801ec9bede..e484500c48 100644
+--- a/crates/capsem-process/src/ipc/file_boundary.rs
++++ b/crates/capsem-process/src/ipc/file_boundary.rs
+@@ -189,7 +189,7 @@ pub(crate) async fn emit_explicit_file_security_event(
+     if mutating_file_rewrite(&emission.event) && !boundary.complete_text {
+         return Err("file rewrite requires complete UTF-8 inspection within the content limit".into());
+     }
+-    let held_bytes = if emission.enforcement.action == capsem_core::security_engine::SecurityEnforcementAction::Ask {
++    let held_bytes = if emission.enforcement.action.is_ask() {
+         // Include semantic metadata and plugin-produced content as well as
+         // original bytes. A tiny preview or expanding rewrite cannot buy a
+         // larger live continuation than the shared retained-memory admission.
+diff --git a/crates/capsem-process/src/vsock/exec_dispatch.rs b/crates/capsem-process/src/vsock/exec_dispatch.rs
+index 41298bb65a..e1bde08536 100644
+--- a/crates/capsem-process/src/vsock/exec_dispatch.rs
++++ b/crates/capsem-process/src/vsock/exec_dispatch.rs
+@@ -182,7 +182,7 @@ async fn resolve_approval(
+         cancellation: &Arc<tokio_util::sync::CancellationToken>,
+     ) -> Result<(), String> {
+         use capsem_proto::ipc::{ExecApprovalProgress, ProcessToService};
+-        if emission.enforcement.action != capsem_core::security_engine::SecurityEnforcementAction::Ask {
++        if !emission.enforcement.action.is_ask() {
+             return Ok(());
+         }
+         let (registered, registration) = tokio::sync::oneshot::channel();
+diff --git a/crates/capsem-process/src/vsock/tests/audit.rs b/crates/capsem-process/src/vsock/tests/audit.rs
+index ddae1d2801..faa1e28bc1 100644
+--- a/crates/capsem-process/src/vsock/tests/audit.rs
++++ b/crates/capsem-process/src/vsock/tests/audit.rs
+@@ -13,7 +13,7 @@ fn emission_with(
+             rule_id: rule_id.map(str::to_string),
+             rule_name: rule_id.map(str::to_string),
+             reason: reason.map(str::to_string),
+-            ask_id: None,
++            resolved_ask_id: None,
+         },
+         event: capsem_core::security_engine::SecurityEvent::new(
+             capsem_core::security_engine::RuntimeSecurityEventType::ProcessExec,
+@@ -49,7 +49,7 @@ fn exec_boundary_allows_only_an_allow_decision() {
+     let asked = exec_boundary_refusal(
+         3,
+         &Ok(Some(emission_with(
+-            Action::Ask,
++            Action::Ask { ask_id: None },
+             Some("profiles.rules.guard_curl"),
+             None,
+         ))),
+diff --git a/crates/capsem-process/src/vsock.rs b/crates/capsem-process/src/vsock.rs
+index e29642a6b7..a75796707f 100644
+--- a/crates/capsem-process/src/vsock.rs
++++ b/crates/capsem-process/src/vsock.rs
+@@ -656,7 +656,7 @@ fn exec_boundary_refusal(
+                 format!(
+                     "capsem: command {} by security rule: {rule}",
+                     match emission.enforcement.action {
+-                        capsem_core::security_engine::SecurityEnforcementAction::Ask => "requires approval",
++                        capsem_core::security_engine::SecurityEnforcementAction::Ask { .. } => "requires approval",
+                         _ => "blocked",
+                     }
+                 )

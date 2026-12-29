@@ -1,0 +1,2178 @@
+diff --git a/config/gate.toml b/config/gate.toml
+index 366962a53c..d6992dabde 100644
+--- a/config/gate.toml
++++ b/config/gate.toml
+@@ -1220,7 +1220,7 @@ must_stay_below_lines = 3000
+ "crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests.rs" = 2041
+ "crates/capsem-core/src/net/mitm_proxy/mod.rs" = 2124
+ "crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs" = 1549
+-"crates/capsem-core/src/security_engine/mod.rs" = 1834
++"crates/capsem-core/src/security_engine/mod.rs" = 1824
+ "crates/capsem-core/tests/mitm_integration.rs" = 1862
+ "crates/capsem-logger/src/writer/tests.rs" = 1237
+ "crates/capsem-proto/src/tests.rs" = 1262
+diff --git a/crates/capsem-admin/src/config_checks.rs b/crates/capsem-admin/src/config_checks.rs
+index 038097a5d7..504af6993c 100644
+--- a/crates/capsem-admin/src/config_checks.rs
++++ b/crates/capsem-admin/src/config_checks.rs
+@@ -116,7 +116,7 @@ pub(super) fn compiled_rule_report(rule: &CompiledSecurityRule) -> CompiledRuleR
+         name: rule.name.clone(),
+         action: rule.action.as_str(),
+         detection_level: rule.detection_level.map(|level| level.as_str()),
+-        priority: rule.priority,
++        priority: rule.priority.as_i32(),
+         condition: rule.condition.clone(),
+         reason: rule.reason.clone(),
+         corp_locked: rule.corp_locked,
+diff --git a/crates/capsem-config/src/security_rule_profile/priority.rs b/crates/capsem-config/src/security_rule_profile/priority.rs
+new file mode 100644
+index 0000000000..0ec0e786f0
+--- /dev/null
++++ b/crates/capsem-config/src/security_rule_profile/priority.rs
+@@ -0,0 +1,221 @@ mod sealed {
++use std::cmp::Ordering;
++
++use serde::{Serialize, Serializer};
++
++use super::{
++    SecurityRulePriority, SecurityRuleSource, CORP_PRIORITY_MAX, CORP_PRIORITY_MIN,
++    DEFAULT_RULE_PRIORITY, USER_PRIORITY_MAX, USER_PRIORITY_MIN,
++};
++
++mod sealed {
++    pub trait Sealed {}
++}
++
++/// Sealed marker trait implemented strictly for the three priority-band newtypes.
++pub trait PriorityBand: sealed::Sealed + Copy + Eq + Ord {
++    fn as_i32(self) -> i32;
++}
++
++/// Corporate priority band (`-1000..=-10`). Private inner field enforces band membership.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct CorpPriority(i32);
++
++impl sealed::Sealed for CorpPriority {}
++impl PriorityBand for CorpPriority {
++    fn as_i32(self) -> i32 {
++        self.0
++    }
++}
++
++impl CorpPriority {
++    pub const MIN: Self = Self(CORP_PRIORITY_MIN);
++    pub const MAX: Self = Self(CORP_PRIORITY_MAX);
++
++    pub fn try_new(rule_name: &str, priority: i32) -> Result<Self, String> {
++        if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++            return Err(format!(
++                "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++            ));
++        }
++        if priority <= CORP_PRIORITY_MAX {
++            Ok(Self(priority))
++        } else {
++            Err(format!("rule '{rule_name}' corp priority {priority} must be <= -10"))
++        }
++    }
++
++    pub const fn get(self) -> i32 {
++        self.0
++    }
++}
++
++/// User, profile, and provider priority band (`10..=1000`). Private inner field enforces band membership.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct UserPriority(i32);
++
++impl sealed::Sealed for UserPriority {}
++impl PriorityBand for UserPriority {
++    fn as_i32(self) -> i32 {
++        self.0
++    }
++}
++
++impl UserPriority {
++    pub const MIN: Self = Self(USER_PRIORITY_MIN);
++    pub const MAX: Self = Self(USER_PRIORITY_MAX);
++
++    pub fn try_new(rule_name: &str, priority: i32) -> Result<Self, String> {
++        if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++            return Err(format!(
++                "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++            ));
++        }
++        if priority < 0 {
++            Err(format!(
++                "rule '{rule_name}' user/plugin priority {priority} cannot use negative priority"
++            ))
++        } else if priority >= USER_PRIORITY_MIN {
++            Ok(Self(priority))
++        } else {
++            Err(format!(
++                "rule '{rule_name}' user/plugin priority {priority} must be >= 10"
++            ))
++        }
++    }
++
++    pub const fn get(self) -> i32 {
++        self.0
++    }
++}
++
++/// Built-in and named-default priority singleton (`1001`).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
++pub struct DefaultPriority(());
++
++impl sealed::Sealed for DefaultPriority {}
++impl PriorityBand for DefaultPriority {
++    fn as_i32(self) -> i32 {
++        DEFAULT_RULE_PRIORITY
++    }
++}
++
++impl DefaultPriority {
++    pub const VALUE: Self = Self(());
++
++    pub const fn get(self) -> i32 {
++        DEFAULT_RULE_PRIORITY
++    }
++}
++
++/// Priority outcomes constructible by a non-corporate source (`User` or `BuiltinDefault`).
++/// `CorpPriority` is absent by construction.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum NonCorpPriority {
++    User(UserPriority),
++    Default(DefaultPriority),
++}
++
++impl NonCorpPriority {
++    pub const fn into_compiled(self) -> CompiledRulePriority {
++        match self {
++            Self::User(p) => CompiledRulePriority::User(p),
++            Self::Default(p) => CompiledRulePriority::Default(p),
++        }
++    }
++}
++
++/// Validated priority across the three disjoint bands (`Corp < User < Default`).
++///
++/// Derived `Ord` orders `Corp(_)` ahead of `User(_)` ahead of `Default(_)` by
++/// variant discriminant before comparing within-band integers, guaranteeing
++/// corporate priority dominance structurally as well as numerically.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum CompiledRulePriority {
++    Corp(CorpPriority),
++    User(UserPriority),
++    Default(DefaultPriority),
++}
++
++impl CompiledRulePriority {
++    pub const fn as_i32(self) -> i32 {
++        match self {
++            Self::Corp(p) => p.get(),
++            Self::User(p) => p.get(),
++            Self::Default(p) => p.get(),
++        }
++    }
++
++    pub fn resolve_for_source(
++        rule_name: &str,
++        source: SecurityRuleSource,
++        corp_locked: bool,
++        raw_priority: Option<SecurityRulePriority>,
++    ) -> Result<Self, String> {
++        if corp_locked || matches!(source, SecurityRuleSource::Corp) {
++            if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
++                return Err(format!(
++                    "rule '{rule_name}' corp priority cannot use named default priority"
++                ));
++            }
++            let raw = raw_priority.map_or(CORP_PRIORITY_MAX, SecurityRulePriority::resolve);
++            return CorpPriority::try_new(rule_name, raw).map(Self::Corp);
++        }
++
++        Self::resolve_non_corp(rule_name, source, raw_priority).map(NonCorpPriority::into_compiled)
++    }
++
++    pub fn resolve_non_corp(
++        rule_name: &str,
++        source: SecurityRuleSource,
++        raw_priority: Option<SecurityRulePriority>,
++    ) -> Result<NonCorpPriority, String> {
++        if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
++            return Ok(NonCorpPriority::Default(DefaultPriority::VALUE));
++        }
++        match source {
++            SecurityRuleSource::BuiltinDefault => match raw_priority {
++                None => Ok(NonCorpPriority::Default(DefaultPriority::VALUE)),
++                Some(explicit) => {
++                    let priority = explicit.resolve();
++                    if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++                        return Err(format!(
++                            "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++                        ));
++                    }
++                    Err(format!(
++                        "rule '{rule_name}' default priority {priority} must be default"
++                    ))
++                }
++            },
++            SecurityRuleSource::User => {
++                let raw = raw_priority.map_or(USER_PRIORITY_MIN, SecurityRulePriority::resolve);
++                UserPriority::try_new(rule_name, raw).map(NonCorpPriority::User)
++            }
++            SecurityRuleSource::Corp => unreachable!("corp source handled before resolve_non_corp"),
++        }
++    }
++}
++
++impl From<CompiledRulePriority> for i32 {
++    fn from(priority: CompiledRulePriority) -> Self {
++        priority.as_i32()
++    }
++}
++
++impl Serialize for CompiledRulePriority {
++    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        serializer.serialize_i32(self.as_i32())
++    }
++}
++
++impl PartialEq<i32> for CompiledRulePriority {
++    fn eq(&self, other: &i32) -> bool {
++        self.as_i32() == *other
++    }
++}
++
++impl PartialOrd<i32> for CompiledRulePriority {
++    fn partial_cmp(&self, other: &i32) -> Option<Ordering> {
++        Some(self.as_i32().cmp(other))
++    }
++}
+diff --git a/crates/capsem-config/src/security_rule_profile/tests.rs b/crates/capsem-config/src/security_rule_profile/tests.rs
+index f9010b3a42..ba6fe19f0f 100644
+--- a/crates/capsem-config/src/security_rule_profile/tests.rs
++++ b/crates/capsem-config/src/security_rule_profile/tests.rs
+@@ -16,7 +16,7 @@ fn native_approval_user_fixture_compiles_with_the_real_priority_boundary() {
+         .expect("native user rules admitted");
+     assert_eq!(compiled.len(), 3);
+     assert!(compiled.iter().all(|rule| rule.priority == USER_PRIORITY_MIN));
+-    assert!(CORP_PRIORITY_MAX < compiled[0].priority && compiled[0].priority < DEFAULT_RULE_PRIORITY);
++    assert!(CORP_PRIORITY_MAX < compiled[0].priority.as_i32() && compiled[0].priority < DEFAULT_RULE_PRIORITY);
+     for invalid in [-100, 0, USER_PRIORITY_MIN - 1] {
+         let mut rejected = profile.clone();
+         rejected
+@@ -150,3 +150,22 @@ fn content_plugin_options_are_typed_and_reject_unknown_entities() {
+     assert!(encoded.contains("phone = false"));
+     assert!(toml::from_str::<super::SecurityPluginConfig>("mode='block'\n[content]\npassport=true").is_err());
+ }
++
++#[test]
++fn sealed_priority_newtypes_partition_bands_and_order_corp_first() {
++    for raw in -1050..=1050 {
++        let corp = CorpPriority::try_new("test_rule", raw);
++        let user = UserPriority::try_new("test_rule", raw);
++        assert_eq!(corp.is_ok(), (-1000..=-10).contains(&raw));
++        assert_eq!(user.is_ok(), (10..=1000).contains(&raw));
++        assert!(!(corp.is_ok() && user.is_ok()), "bands must be disjoint at {raw}");
++        if (-9..=9).contains(&raw) {
++            assert!(corp.is_err() && user.is_err(), "dead zone {raw} must be uninhabited");
++        }
++    }
++    let weakest_corp = CompiledRulePriority::Corp(CorpPriority::MAX);
++    let strongest_user = CompiledRulePriority::User(UserPriority::MIN);
++    let builtin_default = CompiledRulePriority::Default(DefaultPriority::VALUE);
++    assert!(weakest_corp < strongest_user);
++    assert!(strongest_user < builtin_default);
++}
+diff --git a/crates/capsem-config/src/security_rule_profile.rs b/crates/capsem-config/src/security_rule_profile.rs
+index 9d4290e499..99976999c7 100644
+--- a/crates/capsem-config/src/security_rule_profile.rs
++++ b/crates/capsem-config/src/security_rule_profile.rs
+@@ -6,7 +6,12 @@ mod priority;
+ use crate::types::{default_true, PolicySubject};
+ use crate::validation::{validate_identifier, validate_non_empty, validate_policy_target};
+ 
++mod priority;
+ mod sigma;
++pub use priority::{
++    CompiledRulePriority, CorpPriority, DefaultPriority, NonCorpPriority, PriorityBand,
++    UserPriority,
++};
+ use sigma::SigmaRule;
+ 
+ #[cfg(test)]
+@@ -374,7 +379,7 @@ pub struct CompiledSecurityRule {
+     pub condition: String,
+     compiled_condition: CompiledCondition,
+     pub detection_level: Option<DetectionLevel>,
+-    pub priority: i32,
++    pub priority: CompiledRulePriority,
+     pub corp_locked: bool,
+     pub reason: Option<String>,
+     pub managed: Option<SecurityRuleManagedTarget>,
+@@ -739,13 +744,8 @@ pub fn validate(&self, rule_id: &str) -> Result<(), String> {
+         Ok(())
+     }
+ 
+-    pub fn effective_priority(&self, source: SecurityRuleSource) -> Result<i32, String> {
+-        let priority = self
+-            .priority
+-            .map(SecurityRulePriority::resolve)
+-            .unwrap_or_else(|| source.default_priority(self.corp_locked));
+-        validate_priority_for_source(&self.name, source, self.corp_locked, self.priority, priority)?;
+-        Ok(priority)
++    pub fn effective_priority(&self, source: SecurityRuleSource) -> Result<CompiledRulePriority, String> {
++        CompiledRulePriority::resolve_for_source(&self.name, source, self.corp_locked, self.priority)
+     }
+ 
+     pub fn validate_match(&self) -> Result<(), String> {
+@@ -773,66 +773,7 @@ pub fn matches_security_event<S>(&self, subject: &S) -> Result<bool, String>
+     }
+ }
+ 
+-fn validate_priority_for_source(
+-    rule_name: &str,
+-    source: SecurityRuleSource,
+-    corp_locked: bool,
+-    raw_priority: Option<SecurityRulePriority>,
+-    priority: i32,
+-) -> Result<(), String> {
+-    if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
+-        if corp_locked || matches!(source, SecurityRuleSource::Corp) {
+-            return Err(format!(
+-                "rule '{rule_name}' corp priority cannot use named default priority"
+-            ));
+-        }
+-        return Ok(());
+-    }
+-    if matches!(source, SecurityRuleSource::BuiltinDefault)
+-        && raw_priority.is_none()
+-        && priority == DEFAULT_RULE_PRIORITY
+-    {
+-        return Ok(());
+-    }
+-
+-    if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
+-        return Err(format!(
+-            "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
+-        ));
+-    }
+-    if corp_locked || matches!(source, SecurityRuleSource::Corp) {
+-        if priority <= CORP_PRIORITY_MAX {
+-            return Ok(());
+-        }
+-        return Err(format!("rule '{rule_name}' corp priority {priority} must be <= -10"));
+-    }
+-
+-    match source {
+-        SecurityRuleSource::BuiltinDefault => {
+-            if priority == DEFAULT_RULE_PRIORITY {
+-                Ok(())
+-            } else {
+-                Err(format!(
+-                    "rule '{rule_name}' default priority {priority} must be default"
+-                ))
+-            }
+-        }
+-        SecurityRuleSource::User => {
+-            if priority < 0 {
+-                Err(format!(
+-                    "rule '{rule_name}' user/plugin priority {priority} cannot use negative priority"
+-                ))
+-            } else if priority >= USER_PRIORITY_MIN {
+-                Ok(())
+-            } else {
+-                Err(format!(
+-                    "rule '{rule_name}' user/plugin priority {priority} must be >= 10"
+-                ))
+-            }
+-        }
+-        SecurityRuleSource::Corp => unreachable!("corp source handled above"),
+-    }
+-}
++
+ 
+ fn validate_rule_group(namespace: &str, group: &SecurityRuleGroup) -> Result<(), String> {
+     for (rule_key, rule) in &group.rules {
+diff --git a/crates/capsem-core/src/container/publish/broker.rs b/crates/capsem-core/src/container/publish/broker.rs
+index a996eb17ec..36c2447268 100644
+--- a/crates/capsem-core/src/container/publish/broker.rs
++++ b/crates/capsem-core/src/container/publish/broker.rs
+@@ -94,7 +94,7 @@ pub(super) async fn serve(
+                             // setup, and once covered every path from here.
+                             reason = match action {
+                                 Action::Block => NetworkReason::Blocked,
+-                                Action::Ask => NetworkReason::ApprovalRequired,
++                                Action::Ask { .. } => NetworkReason::ApprovalRequired,
+                                 Action::Allow => NetworkReason::Unreachable,
+                             };
+                             ensure!(action == Action::Allow, "publication security decision: {action:?}");
+diff --git a/crates/capsem-core/src/container/publish/security.rs b/crates/capsem-core/src/container/publish/security.rs
+index 9e288b1285..b43a3de887 100644
+--- a/crates/capsem-core/src/container/publish/security.rs
++++ b/crates/capsem-core/src/container/publish/security.rs
+@@ -87,7 +87,7 @@ pub async fn admit_container_pull(&self, image: String, registry: String, digest
+             .context("container pull audit deadline exceeded")??;
+         match decision.action {
+             SecurityEnforcementAction::Allow => Ok(()),
+-            SecurityEnforcementAction::Ask => Err(ContainerPullRefused(format!(
++            SecurityEnforcementAction::Ask { .. } => Err(ContainerPullRefused(format!(
+                 "pulling container image {image} needs approval, which container setup cannot ask for"
+             ))
+             .into()),
+@@ -147,7 +147,7 @@ pub(super) async fn admit_exposure(
+             .await?;
+         match decision.action {
+             SecurityEnforcementAction::Allow => Ok(()),
+-            SecurityEnforcementAction::Ask => Err(ExposureRefused(format!(
++            SecurityEnforcementAction::Ask { .. } => Err(ExposureRefused(format!(
+                 "exposure of guest port {guest_port} needs approval, which exposure changes cannot ask for"
+             ))
+             .into()),
+diff --git a/crates/capsem-core/src/hypervisor/fuse/file_handles.rs b/crates/capsem-core/src/hypervisor/fuse/file_handles.rs
+index 289f0b498a..578e7c4fe6 100644
+--- a/crates/capsem-core/src/hypervisor/fuse/file_handles.rs
++++ b/crates/capsem-core/src/hypervisor/fuse/file_handles.rs
+@@ -2,7 +2,8 @@
+ 
+ use std::collections::HashMap;
+ use std::io::{Seek, SeekFrom};
+-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++use std::os::unix::fs::MetadataExt;
++use capsem_foundation::unix::contained::ContainedOpenOptions;
+ 
+ use anyhow::{bail, ensure, Context, Result};
+ 
+@@ -251,12 +252,11 @@ pub(crate) fn restore(snapshot: &FileHandleTableSnapshot, inodes: &InodeTable, r
+                         *file_type == HOST_REGULAR_FILE_TYPE,
+                         "VirtioFS file handle {fh} is not a regular file"
+                     );
+-                    let mut file = std::fs::OpenOptions::new()
+-                        .read(*readable)
+-                        .write(*writable)
+-                        .append(*append)
+-                        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+-                        .open(&path)
++                    let mut file = inodes
++                        .open_contained_inode_no_follow(
++                            snapshot_handle.inode,
++                            ContainedOpenOptions::fuse_existing(*readable, *writable, *append, false),
++                        )
+                         .with_context(|| format!("reopen VirtioFS file handle {fh}: {}", path.display()))?;
+                     let metadata = file
+                         .metadata()
+diff --git a/crates/capsem-core/src/hypervisor/fuse/inode_table.rs b/crates/capsem-core/src/hypervisor/fuse/inode_table.rs
+index a29e3a886d..20e9137c8b 100644
+--- a/crates/capsem-core/src/hypervisor/fuse/inode_table.rs
++++ b/crates/capsem-core/src/hypervisor/fuse/inode_table.rs
+@@ -14,6 +14,7 @@
+ use std::path::{Path, PathBuf};
+ 
+ use anyhow::{bail, ensure, Context, Result};
++use capsem_foundation::unix::contained::{ContainedDir, ContainedOpenOptions};
+ 
+ const MAX_CHECKPOINT_INODES: usize = 1_048_576;
+ const MAX_CHECKPOINT_PATH_BYTES: usize = 4096;
+@@ -28,6 +29,9 @@ pub struct InodeTable {
+     entries: HashMap<u64, InodeEntry>,
+     next_ino: u64,
+     root_canonical: PathBuf,
++    root_dir: Option<ContainedDir>,
++    root_dev: u64,
++    root_ino: u64,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -53,13 +57,19 @@ pub fn empty() -> Self {
+             entries: HashMap::new(),
+             next_ino: 2,
+             root_canonical: PathBuf::new(),
++            root_dir: None,
++            root_dev: 0,
++            root_ino: 0,
+         }
+     }
+ 
+     pub fn new(root_path: &Path) -> Result<Self> {
+-        let root_canonical = root_path
+-            .canonicalize()
+-            .with_context(|| format!("canonicalize VirtioFS root: {}", root_path.display()))?;
++        let root_dir = ContainedDir::open_root(root_path)
++            .with_context(|| format!("open VirtioFS containment root: {}", root_path.display()))?;
++        let root_meta = root_dir
++            .metadata()
++            .with_context(|| format!("stat VirtioFS containment root: {}", root_path.display()))?;
++        let root_canonical = root_dir.path().to_path_buf();
+         let mut entries = HashMap::new();
+         entries.insert(
+             1,
+@@ -72,9 +82,25 @@ pub fn new(root_path: &Path) -> Result<Self> {
+             entries,
+             next_ino: 2,
+             root_canonical,
++            root_dir: Some(root_dir),
++            root_dev: root_meta.dev(),
++            root_ino: root_meta.ino(),
+         })
+     }
+ 
++    fn active_root(&self) -> Option<&ContainedDir> {
++        let root_dir = self.root_dir.as_ref()?;
++        let meta = std::fs::symlink_metadata(&self.root_canonical).ok()?;
++        (meta.is_dir() && meta.dev() == self.root_dev && meta.ino() == self.root_ino).then_some(root_dir)
++    }
++
++    fn relative_to_root<'a>(&self, path: &'a Path) -> Option<&'a Path> {
++        let rel = path.strip_prefix(&self.root_canonical).ok()?;
++        rel.components()
++            .all(|c| matches!(c, std::path::Component::Normal(_)))
++            .then_some(rel)
++    }
++
+     pub fn get(&self, ino: u64) -> Option<&PathBuf> {
+         self.entries.get(&ino).map(|e| &e.host_path)
+     }
+@@ -83,15 +109,109 @@ pub(crate) fn reopen_path(&self, ino: u64) -> Result<PathBuf> {
+         let path = self
+             .get(ino)
+             .with_context(|| format!("VirtioFS handle references missing inode {ino}"))?;
+-        let canonical = path
+-            .canonicalize()
+-            .with_context(|| format!("canonicalize reopened VirtioFS inode {ino}"))?;
+-        ensure!(
+-            canonical.starts_with(&self.root_canonical),
+-            "reopened inode {ino} is outside VirtioFS root: {}",
+-            canonical.display()
+-        );
+-        Ok(canonical)
++        self.contained_target(path)
++            .with_context(|| format!("reopened inode {ino} is outside VirtioFS root: {}", path.display()))
++    }
++
++    pub(crate) fn contained_dir_cap(&self, ino: u64) -> Option<ContainedDir> {
++        let path = self.get(ino)?;
++        let rel = self.relative_to_root(path)?;
++        self.active_root()?.walk(rel).ok()
++    }
++
++    pub(crate) fn open_contained_child_parent(
++        &self,
++        parent_ino: u64,
++        name: &[u8],
++    ) -> std::io::Result<(ContainedDir, OsString, PathBuf)> {
++        let Some(name_str) = valid_child_name(name) else {
++            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
++        };
++        let Some(parent_dir) = self.contained_dir_cap(parent_ino) else {
++            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
++        };
++        let child_name = OsString::from(name_str);
++        let child_path = parent_dir.path().join(&child_name);
++        Ok((parent_dir, child_name, child_path))
++    }
++
++    pub(crate) fn open_contained_target_file(
++        &self,
++        ino: u64,
++        options: ContainedOpenOptions,
++    ) -> std::io::Result<(std::fs::File, PathBuf)> {
++        let Some(stored) = self.get(ino) else {
++            return Err(std::io::Error::from_raw_os_error(libc::ENOENT));
++        };
++        let Some(rel) = self.relative_to_root(stored) else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let Some(root) = self.active_root() else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        root.open_resolved_regular_file(rel, options)
++    }
++
++    pub(crate) fn open_contained_inode_no_follow(
++        &self,
++        ino: u64,
++        options: ContainedOpenOptions,
++    ) -> std::io::Result<std::fs::File> {
++        let Some(stored) = self.get(ino) else {
++            return Err(std::io::Error::from_raw_os_error(libc::ENOENT));
++        };
++        let Some(rel) = self.relative_to_root(stored) else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let Some(root) = self.active_root() else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let comps: Vec<_> = rel
++            .components()
++            .filter_map(|c| match c {
++                std::path::Component::Normal(n) => Some(n),
++                _ => None,
++            })
++            .collect();
++        let Some((&leaf, parents)) = comps.split_last() else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let mut parent_rel = PathBuf::new();
++        for p in parents {
++            parent_rel.push(p);
++        }
++        let parent_dir = root.walk(&parent_rel)?;
++        parent_dir.open_direct_regular_file(leaf, options)
++    }
++
++    pub(crate) fn open_entry_parent_no_follow(&self, ino: u64) -> std::io::Result<(ContainedDir, OsString, PathBuf)> {
++        let Some(stored) = self.get(ino) else {
++            return Err(std::io::Error::from_raw_os_error(libc::ENOENT));
++        };
++        let Some(rel) = self.relative_to_root(stored) else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let Some(root) = self.active_root() else {
++            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
++        };
++        let comps: Vec<_> = rel
++            .components()
++            .filter_map(|c| match c {
++                std::path::Component::Normal(n) => Some(n),
++                _ => None,
++            })
++            .collect();
++        let Some((&leaf, parents)) = comps.split_last() else {
++            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
++        };
++        let mut parent_rel = PathBuf::new();
++        for p in parents {
++            parent_rel.push(p);
++        }
++        let parent_dir = root.walk(&parent_rel).map_err(|_| std::io::Error::from_raw_os_error(libc::EACCES))?;
++        let leaf_os = leaf.to_owned();
++        let full = parent_dir.path().join(&leaf_os);
++        Ok((parent_dir, leaf_os, full))
+     }
+ 
+     /// Join `name` under `parent_ino`, only if the parent is a real in-share
+@@ -114,44 +234,76 @@ pub fn child_path(&self, parent_ino: u64, name: &[u8]) -> Option<PathBuf> {
+     /// worker is single-threaded, so the guest cannot change the tree between
+     /// this check and the operation that follows it.
+     pub(crate) fn contained_dir(&self, ino: u64) -> Option<PathBuf> {
+-        let path = self.get(ino)?;
+-        if !self.is_contained_real_path(path) {
+-            return None;
+-        }
+-        std::fs::symlink_metadata(path)
+-            .ok()
+-            .filter(std::fs::Metadata::is_dir)
+-            .map(|_| path.clone())
++        self.contained_dir_cap(ino).map(|dir| dir.path().to_path_buf())
+     }
+ 
+     /// `path` is inside the share and no component of it is a symlink.
+     pub(crate) fn is_contained_real_path(&self, path: &Path) -> bool {
+-        path.starts_with(&self.root_canonical) && path.canonicalize().is_ok_and(|canonical| canonical == path)
++        let Some(rel) = self.relative_to_root(path) else {
++            return false;
++        };
++        let Some(root) = self.active_root() else {
++            return false;
++        };
++        let comps: Vec<_> = rel
++            .components()
++            .filter_map(|c| match c {
++                std::path::Component::Normal(n) => Some(n),
++                _ => None,
++            })
++            .collect();
++        let Some((&leaf, parents)) = comps.split_last() else {
++            return true;
++        };
++        let mut parent_rel = PathBuf::new();
++        for p in parents {
++            parent_rel.push(p);
++        }
++        let Ok(parent_dir) = root.walk(&parent_rel) else {
++            return false;
++        };
++        parent_dir.read_link(leaf).ok().flatten().is_none()
++            && parent_dir.child_exists_no_follow(leaf).unwrap_or(false)
+     }
+ 
+     /// `path` names an existing entry (regular file, directory, symlink, or
+     /// special file) whose parent directory is contained and symlink-free, so
+-    /// a no-follow operation on the entry itself stays inside the share. The
+-    /// share root is checked directly because its parent is outside the share.
++    /// a no-follow operation on the entry itself stays inside the share.
+     pub(crate) fn is_contained_entry(&self, path: &Path) -> bool {
+-        let parent_contained = if path == self.root_canonical {
+-            self.is_contained_real_path(path)
+-        } else {
+-            path.parent().is_some_and(|parent| self.is_contained_real_path(parent))
+-        };
+-        parent_contained && std::fs::symlink_metadata(path).is_ok()
++        let Some(rel) = self.relative_to_root(path) else {
++            return false;
++        };
++        let Some(root) = self.active_root() else {
++            return false;
++        };
++        let comps: Vec<_> = rel
++            .components()
++            .filter_map(|c| match c {
++                std::path::Component::Normal(n) => Some(n),
++                _ => None,
++            })
++            .collect();
++        let Some((&leaf, parents)) = comps.split_last() else {
++            return true;
++        };
++        let mut parent_rel = PathBuf::new();
++        for p in parents {
++            parent_rel.push(p);
++        }
++        let Ok(parent_dir) = root.walk(&parent_rel) else {
++            return false;
++        };
++        parent_dir.child_exists_no_follow(leaf).unwrap_or(false)
+     }
+ 
+-    /// Canonicalize `path` and return it only if it resolves inside the share.
+-    ///
+-    /// A symlink inode stores its own in-root path (so readlink et al. operate
+-    /// on the link, not its target), so any operation that *follows* the link
+-    /// to a real file must first prove the target stays within the share. Guest
+-    /// symlinks can point anywhere; without this a `ln -s /etc/passwd escape`
+-    /// inside the workspace would be followed straight to the host file.
++    /// Resolve `path` strictly beneath the open containment root without `canonicalize()`.
+     pub(crate) fn contained_target(&self, path: &Path) -> Option<PathBuf> {
+-        let canonical = path.canonicalize().ok()?;
+-        canonical.starts_with(&self.root_canonical).then_some(canonical)
++        let rel = self.relative_to_root(path)?;
++        let (parent_dir, leaf) = self.active_root()?.resolve_in_root(rel).ok()?;
++        Some(match leaf {
++            Some(name) => parent_dir.path().join(name),
++            None => parent_dir.path().to_path_buf(),
++        })
+     }
+ 
+     /// Resolve a child name under a parent inode. Returns inode number.
+@@ -293,9 +445,12 @@ pub(crate) fn restore(root_path: &Path, snapshot: &InodeTableSnapshot) -> Result
+             "invalid VirtioFS inode checkpoint count: {}",
+             snapshot.entries.len()
+         );
+-        let root_canonical = root_path
+-            .canonicalize()
+-            .with_context(|| format!("canonicalize VirtioFS root: {}", root_path.display()))?;
++        let root_dir = ContainedDir::open_root(root_path)
++            .with_context(|| format!("open VirtioFS containment root: {}", root_path.display()))?;
++        let root_meta = root_dir
++            .metadata()
++            .with_context(|| format!("stat VirtioFS containment root: {}", root_path.display()))?;
++        let root_canonical = root_dir.path().to_path_buf();
+         let mut entries = HashMap::with_capacity(snapshot.entries.len());
+         let mut paths = HashSet::with_capacity(snapshot.entries.len());
+         let mut max_ino = 0u64;
+@@ -353,6 +508,9 @@ pub(crate) fn restore(root_path: &Path, snapshot: &InodeTableSnapshot) -> Result
+             entries,
+             next_ino: snapshot.next_ino,
+             root_canonical,
++            root_dir: Some(root_dir),
++            root_dev: root_meta.dev(),
++            root_ino: root_meta.ino(),
+         })
+     }
+ }
+diff --git a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs
+index 34049fa489..2193fc79f0 100644
+--- a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs
++++ b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs
+@@ -11,17 +11,16 @@ pub(super) fn do_opendir(&mut self, header: &FuseInHeader) -> Vec<u8> {
+         if self.inodes.get(header.nodeid).is_none() {
+             return fuse::error_response(header.unique, -libc::ENOENT);
+         }
+-        // A symlink inode (or a directory since replaced by a link) is never
+-        // listed through: that would enumerate whatever it points at.
+-        let path = match self.inodes.contained_dir(header.nodeid) {
+-            Some(p) => p,
++        // Open and enumerate strictly via ContainedDir descriptor (`openat` + `O_NOFOLLOW`).
++        let dir = match self.inodes.contained_dir_cap(header.nodeid) {
++            Some(d) => d,
+             None => return fuse::error_response(header.unique, -libc::EACCES),
+         };
+-        let read_dir = match std::fs::read_dir(&path) {
+-            Ok(rd) => rd,
++        let raw_entries = match dir.fuse_entries() {
++            Ok(list) => list,
+             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
+-        let dir_metadata = match std::fs::metadata(&path) {
++        let dir_metadata = match dir.metadata() {
+             Ok(metadata) => metadata,
+             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
+@@ -38,11 +37,9 @@ pub(super) fn do_opendir(&mut self, header: &FuseInHeader) -> Vec<u8> {
+                 type_: DT_DIR,
+             },
+         ];
+-        for entry in read_dir.flatten() {
+-            let name = entry.file_name().into_encoded_bytes().to_vec();
+-            let meta = entry.metadata().ok();
+-            let ino = meta.as_ref().map_or(0, |m| m.ino());
+-            let type_ = meta.as_ref().map_or(DT_UNKNOWN, |m| fuse::mode_to_dtype(m.mode()));
++        for (name_os, ino, mode) in raw_entries {
++            let name = name_os.into_encoded_bytes();
++            let type_ = fuse::mode_to_dtype(mode);
+             entries.push(DirEntryData { name, ino, type_ });
+         }
+ 
+@@ -164,11 +161,12 @@ pub(super) fn do_unlink(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8
+             Some(n) => n,
+             None => return fuse::error_response(header.unique, -libc::EINVAL),
+         };
+-        let path = match self.inodes.child_path(header.nodeid, name) {
+-            Some(p) => p,
+-            None => return fuse::error_response(header.unique, -libc::EINVAL),
+-        };
+-        match std::fs::remove_file(&path) {
++        let (parent_dir, child_name, path) =
++            match self.inodes.open_contained_child_parent(header.nodeid, name) {
++                Ok(cap) => cap,
++                Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
++            };
++        match parent_dir.remove_non_directory(&child_name) {
+             Ok(()) => {
+                 self.inodes.invalidate_path(&path);
+                 fuse::success_response(header.unique, &[])
+@@ -228,15 +226,17 @@ fn rename_impl(&mut self, header: &FuseInHeader, newdir: u64, names_buf: &[u8]) 
+             Some(n) => n,
+             None => return fuse::error_response(header.unique, -libc::EINVAL),
+         };
+-        let old_path = match self.inodes.child_path(header.nodeid, old_name) {
+-            Some(p) => p,
+-            None => return fuse::error_response(header.unique, -libc::EINVAL),
+-        };
+-        let new_path = match self.inodes.child_path(newdir, new_name) {
+-            Some(p) => p,
+-            None => return fuse::error_response(header.unique, -libc::EINVAL),
+-        };
+-        match std::fs::rename(&old_path, &new_path) {
++        let (old_parent, old_child, old_path) =
++            match self.inodes.open_contained_child_parent(header.nodeid, old_name) {
++                Ok(cap) => cap,
++                Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
++            };
++        let (new_parent, new_child, new_path) =
++            match self.inodes.open_contained_child_parent(newdir, new_name) {
++                Ok(cap) => cap,
++                Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
++            };
++        match old_parent.rename_to(&old_child, &new_parent, &new_child) {
+             Ok(()) => {
+                 self.inodes.rename_path(&old_path, &new_path);
+                 fuse::success_response(header.unique, &[])
+@@ -331,15 +331,13 @@ pub(super) fn do_symlink(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u
+     }
+ 
+     pub(super) fn do_readlink(&self, header: &FuseInHeader) -> Vec<u8> {
+-        let path = match self.inodes.get(header.nodeid) {
+-            Some(p) => p.clone(),
+-            None => return fuse::error_response(header.unique, -libc::ENOENT),
++        let (parent_dir, leaf_name, _) = match self.inodes.open_entry_parent_no_follow(header.nodeid) {
++            Ok(cap) => cap,
++            Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
+-        if !self.inodes.is_contained_entry(&path) {
+-            return fuse::error_response(header.unique, -libc::EACCES);
+-        }
+-        match std::fs::read_link(&path) {
+-            Ok(t) => fuse::success_response(header.unique, t.as_os_str().as_encoded_bytes()),
++        match parent_dir.read_link(&leaf_name) {
++            Ok(Some(t)) => fuse::success_response(header.unique, t.as_os_str().as_encoded_bytes()),
++            Ok(None) => fuse::error_response(header.unique, -libc::EINVAL),
+             Err(e) => fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         }
+     }
+diff --git a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs
+index b46cfd0f06..39b4fb1c37 100644
+--- a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs
++++ b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs
+@@ -1,70 +1,37 @@ impl FuseProcessor {
+ //! File I/O FUSE operations: OPEN, READ, WRITE, CREATE, RELEASE, FLUSH, FSYNC, LSEEK.
+ 
++use capsem_foundation::unix::contained::ContainedOpenOptions;
+ use capsem_foundation::unix::fd;
+ use std::io::{Seek, SeekFrom, Write};
+ use std::os::fd::AsFd;
+-use std::os::unix::fs::OpenOptionsExt;
+-use std::os::unix::fs::PermissionsExt;
+ 
+ use super::FuseProcessor;
+ use crate::hypervisor::fuse::{self, *};
+ 
+-/// Every host open on behalf of the guest: never follow a final symlink, never
+-/// block on a special file, never leak the fd across exec. Regular files ignore
+-/// `O_NONBLOCK`, so data I/O is unchanged.
+-pub(super) const NO_FOLLOW_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+-
+-/// The errno for opening `path` as a file: it must exist and be regular.
+-pub(super) fn require_regular_file(path: &std::path::Path) -> Result<(), i32> {
+-    match std::fs::symlink_metadata(path) {
+-        Ok(meta) if meta.is_file() => Ok(()),
+-        Ok(_) => Err(libc::EACCES),
+-        Err(e) => Err(fuse::io_error_to_errno(&e)),
+-    }
+-}
+-
+ impl FuseProcessor {
+     pub(super) fn do_open(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
+         let open_in: FuseOpenIn = match fuse::read_struct(body) {
+             Some(s) => s,
+             None => return fuse::error_response(header.unique, -libc::EIO),
+         };
+-        let path = match self.inodes.get(header.nodeid) {
+-            Some(p) => p.clone(),
+-            None => return fuse::error_response(header.unique, -libc::ENOENT),
+-        };
+-        // Containment: opening follows a final symlink, and a guest symlink can
+-        // point outside the share. Resolve to a canonical in-share path first
+-        // (intra-workspace symlinks still work); refuse anything that escapes.
+-        let path = match self.inodes.contained_target(&path) {
+-            Some(p) => p,
+-            None => return fuse::error_response(header.unique, -libc::EACCES),
+-        };
+-        // Only regular files are opened here (the guest kernel handles FIFOs
+-        // and devices itself); open(2) on a FIFO would park the single FUSE
+-        // worker until a peer appeared, taking the whole share with it.
+-        if let Err(errno) = require_regular_file(&path) {
+-            return fuse::error_response(header.unique, -errno);
++        if self.inodes.get(header.nodeid).is_none() {
++            return fuse::error_response(header.unique, -libc::ENOENT);
+         }
+-
+         let flags = open_in.flags as i32;
+         let accmode = flags & libc::O_ACCMODE;
+-        if self.read_only && accmode != libc::O_RDONLY {
++        if self.read_only && (accmode != libc::O_RDONLY || flags & libc::O_TRUNC != 0) {
+             return fuse::error_response(header.unique, -libc::EROFS);
+         }
+ 
+         let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
+         let writable = accmode == libc::O_WRONLY || accmode == libc::O_RDWR;
+         let append = flags & libc::O_APPEND != 0;
+-        let file = match std::fs::OpenOptions::new()
+-            .read(readable)
+-            .write(writable)
+-            .append(append)
+-            .truncate(flags & libc::O_TRUNC != 0)
+-            .custom_flags(NO_FOLLOW_FLAGS)
+-            .open(&path)
+-        {
+-            Ok(f) => f,
++        let truncate = flags & libc::O_TRUNC != 0;
++        let (file, _resolved_path) = match self.inodes.open_contained_target_file(
++            header.nodeid,
++            ContainedOpenOptions::fuse_existing(readable, writable, append, truncate),
++        ) {
++            Ok(opened) => opened,
+             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
+ 
+@@ -177,90 +144,73 @@ pub(super) fn do_create(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8
+         let ino = match self.inodes.lookup(header.nodeid, name) {
+             Some(i) => i,
+             None => {
+-                // File doesn't exist yet -- create it
+-                let child_path = match self.inodes.child_path(header.nodeid, name) {
+-                    Some(p) => p,
+-                    None => return fuse::error_response(header.unique, -libc::EINVAL),
+-                };
++                // File doesn't exist yet -- create via parent ContainedDir capability (`openat` + `O_EXCL | O_NOFOLLOW`).
++                let (parent_dir, child_name, child_path) =
++                    match self.inodes.open_contained_child_parent(header.nodeid, name) {
++                        Ok(cap) => cap,
++                        Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
++                    };
+ 
+                 let flags = create_in.flags as i32;
+                 let accmode = flags & libc::O_ACCMODE;
+                 let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
++                let append = flags & libc::O_APPEND != 0;
+                 let mode = create_in.mode & !create_in.umask;
+-                let file = match std::fs::OpenOptions::new()
+-                    .read(readable)
+-                    .write(true)
+-                    .append(flags & libc::O_APPEND != 0)
+-                    .create_new(true)
+-                    .mode(mode)
+-                    .custom_flags(NO_FOLLOW_FLAGS)
+-                    .open(&child_path)
+-                {
++                let file = match parent_dir.open_direct_regular_file(
++                    &child_name,
++                    ContainedOpenOptions::fuse_create_new(readable, append, mode),
++                ) {
+                     Ok(f) => f,
+                     Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+                 };
+                 if let Err(error) = self.set_guest_mode(&child_path, mode) {
+                     drop(file);
+-                    let _ = std::fs::remove_file(&child_path);
++                    let _ = parent_dir.remove_non_directory(&child_name);
+                     return fuse::error_response(header.unique, -fuse::io_error_to_errno(&error));
+                 }
++                let meta = match file.metadata() {
++                    Ok(m) => m,
++                    Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
++                };
+                 let ino = match self.inodes.lookup(header.nodeid, name) {
+                     Some(i) => i,
+                     None => return fuse::error_response(header.unique, -libc::EIO),
+                 };
+                 let fh = match self
+                     .file_handles
+-                    .alloc_file(file, ino, readable, true, flags & libc::O_APPEND != 0)
++                    .alloc_file(file, ino, readable, true, append)
+                 {
+                     Some(fh) => fh,
+                     None => return fuse::error_response(header.unique, -libc::EMFILE),
+                 };
+-                let meta = match std::fs::symlink_metadata(&child_path) {
+-                    Ok(m) => m,
+-                    Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+-                };
+                 return self.entry_and_open_response(header, ino, &meta, fh);
+             }
+         };
+ 
+-        // File already exists -- open it, with the same containment as OPEN:
+-        // a guest symlink at this name must not be followed to its target.
+-        let stored = match self.inodes.get(ino) {
+-            Some(p) => p.clone(),
+-            None => return fuse::error_response(header.unique, -libc::EIO),
+-        };
+-        let path = match self.inodes.contained_target(&stored) {
+-            Some(p) => p,
+-            None => return fuse::error_response(header.unique, -libc::EACCES),
+-        };
+-        if let Err(errno) = require_regular_file(&path) {
+-            return fuse::error_response(header.unique, -errno);
+-        }
++        // File already exists -- open through descriptor-anchored ContainedDir resolution.
+         let flags = create_in.flags as i32;
+         let accmode = flags & libc::O_ACCMODE;
+         let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
+-        let file = match std::fs::OpenOptions::new()
+-            .read(readable)
+-            .write(true)
+-            .append(flags & libc::O_APPEND != 0)
+-            .truncate(flags & libc::O_TRUNC != 0)
+-            .custom_flags(NO_FOLLOW_FLAGS)
+-            .open(&path)
+-        {
+-            Ok(f) => f,
++        let append = flags & libc::O_APPEND != 0;
++        let truncate = flags & libc::O_TRUNC != 0;
++        let (file, _resolved_path) = match self.inodes.open_contained_target_file(
++            ino,
++            ContainedOpenOptions::fuse_existing(readable, true, append, truncate),
++        ) {
++            Ok(opened) => opened,
+             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
+-        let fh = match self
+-            .file_handles
+-            .alloc_file(file, ino, readable, true, flags & libc::O_APPEND != 0)
+-        {
+-            Some(fh) => fh,
+-            None => return fuse::error_response(header.unique, -libc::EMFILE),
+-        };
+-        let meta = match std::fs::symlink_metadata(&path) {
++        let meta = match file.metadata() {
+             Ok(m) => m,
+             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+         };
++        let fh = match self
++            .file_handles
++            .alloc_file(file, ino, readable, true, append)
++        {
++            Some(fh) => fh,
++            None => return fuse::error_response(header.unique, -libc::EMFILE),
++        };
+         self.entry_and_open_response(header, ino, &meta, fh)
+     }
+ 
+diff --git a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs
+index c094a1d59f..3e933bfc87 100644
+--- a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs
++++ b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs
+@@ -1,6 +1,6 @@
+ //! Metadata FUSE operations: INIT, LOOKUP, GETATTR, SETATTR, STATFS, FORGET.
+ 
+-use std::os::unix::fs::OpenOptionsExt;
++use capsem_foundation::unix::contained::ContainedOpenOptions;
+ 
+ use super::FuseProcessor;
+ use crate::hypervisor::fuse::{self, *};
+@@ -135,14 +135,10 @@ pub(super) fn do_setattr(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u
+             }
+         }
+         if attr_in.valid & FATTR_SIZE != 0 {
+-            if let Err(errno) = super::ops_file::require_regular_file(&path) {
+-                return fuse::error_response(header.unique, -errno);
+-            }
+-            let file = match std::fs::OpenOptions::new()
+-                .write(true)
+-                .custom_flags(super::ops_file::NO_FOLLOW_FLAGS)
+-                .open(&path)
+-            {
++            let file = match self.inodes.open_contained_inode_no_follow(
++                header.nodeid,
++                ContainedOpenOptions::fuse_existing(false, true, false, false),
++            ) {
+                 Ok(f) => f,
+                 Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+             };
+diff --git a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests/containment.rs b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests/containment.rs
+index 1fdc113c72..052e090d3d 100644
+--- a/crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests/containment.rs
++++ b/crates/capsem-core/src/hypervisor/kvm/virtio_fs/tests/containment.rs
+@@ -338,3 +338,33 @@ fn legitimate_namespace_operations_still_work() {
+     assert!(open_dir(&mut a.proc, d).is_ok());
+     let _ = Path::new("");
+ }
++
++#[test]
++fn do_open_resolves_intra_workspace_symlinks_via_contained_dir_and_blocks_escapes() {
++    let mut a = attack("contained-symlink-open");
++    std::fs::create_dir_all(a.share.join("a")).unwrap();
++    std::fs::create_dir_all(a.share.join("b")).unwrap();
++    std::fs::write(a.share.join("b/target.txt"), b"inside-ok").unwrap();
++    std::os::unix::fs::symlink("../b/target.txt", a.share.join("a/ok_link")).unwrap();
++    std::os::unix::fs::symlink("../../outside/authorized_keys", a.share.join("a/escape_rel")).unwrap();
++    std::os::unix::fs::symlink(a.outside.join("authorized_keys"), a.share.join("a/escape_abs")).unwrap();
++
++    let a_ino = lookup(&mut a.proc, 1, "a").unwrap();
++    let ok_ino = lookup(&mut a.proc, a_ino, "ok_link").unwrap();
++    let esc_rel_ino = lookup(&mut a.proc, a_ino, "escape_rel").unwrap();
++    let esc_abs_ino = lookup(&mut a.proc, a_ino, "escape_abs").unwrap();
++
++    assert!(
++        open_file(&mut a.proc, ok_ino, libc::O_RDONLY as u32).is_ok(),
++        "intra-workspace relative symlink must open cleanly via ContainedDir::resolve_in_root"
++    );
++    assert!(
++        open_file(&mut a.proc, esc_rel_ino, libc::O_RDONLY as u32).is_err(),
++        "relative symlink traversing above share root must fail closed"
++    );
++    assert!(
++        open_file(&mut a.proc, esc_abs_ino, libc::O_RDONLY as u32).is_err(),
++        "absolute symlink targeting outside share must fail closed"
++    );
++    outside_intact(&a);
++}
+diff --git a/crates/capsem-core/src/mcp/builtin_tools.rs b/crates/capsem-core/src/mcp/builtin_tools.rs
+index 8166563154..dee972208a 100644
+--- a/crates/capsem-core/src/mcp/builtin_tools.rs
++++ b/crates/capsem-core/src/mcp/builtin_tools.rs
+@@ -726,7 +726,7 @@ fn blocked_decision(reason: String) -> SecurityEnforcementDecision {
+         rule_id: None,
+         rule_name: None,
+         reason: Some(reason),
+-        ask_id: None,
++        resolved_ask_id: None,
+     }
+ }
+ 
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
+index ebcbc83c07..903e079ff2 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_frame/tests.rs
+@@ -289,7 +289,7 @@ fn security_decision_projects_into_mcp_call_policy_fields() {
+         rule_id: Some("rule-42".to_string()),
+         rule_name: Some("no-exfil".to_string()),
+         reason: Some("blocked by corp policy".to_string()),
+-        ask_id: None,
++        resolved_ask_id: None,
+     };
+ 
+     let fields = McpCallPolicyFields::from(&decision);
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+index 3686934a13..70db57d697 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_frame.rs
+@@ -846,7 +846,7 @@ async fn evaluate_mcp_security_event(
+     let result = async {
+         let mut evaluation =
+             evaluate_security_boundary(&rules, Arc::clone(&plugin_policy), event).map_err(|error| error.to_string())?;
+-        if evaluation.enforcement.action == SecurityEnforcementAction::Ask {
++        if evaluation.enforcement.action.is_ask() {
+             Box::pin(crate::security_engine::approval::enforcement::resolve_proxy(
+                 db,
+                 endpoint.approvals.as_deref(),
+@@ -879,7 +879,7 @@ async fn evaluate_mcp_security_event(
+                     rule_id: Some("security.mcp.evaluation_error".to_string()),
+                     rule_name: Some("mcp_security_evaluation_error".to_string()),
+                     reason: Some(error),
+-                    ask_id: None,
++                    resolved_ask_id: None,
+                 },
+                 None,
+             )
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs b/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
+index 45d101a83d..13a2ab38ab 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mcp_response.rs
+@@ -187,7 +187,7 @@ async fn enforce(
+         .evaluate_cancellable(&context.policy, event, body.len(), Some(cancellation))
+         .await?;
+     let denied = !evaluation.enforcement.is_allowed();
+-    let decision = if denied || evaluation.enforcement.ask_id.is_some() {
++    let decision = if denied || evaluation.enforcement.resolved_ask_id.is_some() {
+         context.decision.with_evaluation(&evaluation)
+     } else {
+         // A later unmatched/allowed response must not erase the original
+diff --git a/crates/capsem-core/src/net/mitm_proxy/mod.rs b/crates/capsem-core/src/net/mitm_proxy/mod.rs
+index c6fe5b6a03..4ff57bbac9 100644
+--- a/crates/capsem-core/src/net/mitm_proxy/mod.rs
++++ b/crates/capsem-core/src/net/mitm_proxy/mod.rs
+@@ -822,7 +822,7 @@ async fn handle_request(
+         let rule_id = http_evaluation.enforcement.rule_id.as_deref().unwrap_or("unknown");
+         let body_text = if matches!(
+             http_evaluation.enforcement.action,
+-            crate::security_engine::SecurityEnforcementAction::Ask
++            crate::security_engine::SecurityEnforcementAction::Ask { .. }
+         ) {
+             format!("capsem: HTTP request requires approval by security rule: {rule_id}\n")
+         } else {
+diff --git a/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs b/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
+index 1d78154b0b..2fbec24c7e 100644
+--- a/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
++++ b/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
+@@ -445,7 +445,7 @@ fn compiled_rule_set_evaluates_once_over_security_event() {
+         evaluation
+             .enforcement_rules()
+             .iter()
+-            .map(|rule| (rule.action, rule.priority))
++            .map(|rule| (rule.action, rule.priority.as_i32()))
+             .collect::<Vec<_>>(),
+         vec![
+             (SecurityRuleAction::Block, -10),
+@@ -865,7 +865,7 @@ fn specific_rules_win_before_default_catchalls_on_same_event() {
+         evaluation
+             .enforcement_rules()
+             .iter()
+-            .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority))
++            .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority.as_i32()))
+             .collect::<Vec<_>>(),
+         vec![
+             (
+diff --git a/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs b/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
+index 76f42985bc..0af45385ee 100644
+--- a/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
++++ b/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
+@@ -344,7 +344,7 @@ fn merged_policies_compile_profile_and_corp_security_rules() {
+         .security_rules
+         .rules()
+         .iter()
+-        .map(|rule| (rule.rule_id.as_str(), rule.priority))
++        .map(|rule| (rule.rule_id.as_str(), rule.priority.as_i32()))
+         .collect();
+ 
+     assert!(ids.contains(&("profiles.rules.skill_loaded", 10)));
+@@ -384,7 +384,7 @@ fn integration_corp_rule_beats_profile_default_allow_for_deny_target() {
+     let enforcement_rules: Vec<_> = evaluation
+         .enforcement_rules()
+         .into_iter()
+-        .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority))
++        .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority.as_i32()))
+         .collect();
+ 
+     assert_eq!(
+diff --git a/crates/capsem-core/src/net/proxy_engine.rs b/crates/capsem-core/src/net/proxy_engine.rs
+index a5464d26ef..5a99674e16 100644
+--- a/crates/capsem-core/src/net/proxy_engine.rs
++++ b/crates/capsem-core/src/net/proxy_engine.rs
+@@ -171,7 +171,7 @@ pub(crate) async fn evaluate_registered(
+             crate::security_engine::evaluate_security_boundary_with_credentials(&rules, plugins, credentials, event)
+         })
+         .await??;
+-        if evaluation.enforcement.action == crate::security_engine::SecurityEnforcementAction::Ask {
++        if evaluation.enforcement.action.is_ask() {
+             let held_bytes = crate::security_engine::approval::enforcement::held_bytes(&evaluation.event)
+                 .saturating_add(retained_bytes);
+             crate::security_engine::approval::enforcement::resolve_proxy(
+diff --git a/crates/capsem-core/src/security_engine/approval/enforcement.rs b/crates/capsem-core/src/security_engine/approval/enforcement.rs
+index d09e4b3a91..f80249fc46 100644
+--- a/crates/capsem-core/src/security_engine/approval/enforcement.rs
++++ b/crates/capsem-core/src/security_engine/approval/enforcement.rs
+@@ -20,7 +20,7 @@ pub async fn resolve_emission_registered(
+     held_bytes: usize,
+     registered: Option<tokio::sync::oneshot::Sender<capsem_proto::approval::ApprovalRegistration>>,
+ ) -> Result<(), String> {
+-    if emission.enforcement.action != SecurityEnforcementAction::Ask {
++    if !emission.enforcement.action.is_ask() {
+         return Ok(());
+     }
+     let outcome = if let Some(capability) = capability {
+@@ -46,7 +46,7 @@ pub(crate) async fn resolve_proxy(
+     cancellation: Option<&tokio_util::sync::CancellationToken>,
+     registered: Option<tokio::sync::oneshot::Sender<capsem_proto::approval::ApprovalRegistration>>,
+ ) -> Result<(), String> {
+-    if evaluation.enforcement.action != SecurityEnforcementAction::Ask {
++    if !evaluation.enforcement.action.is_ask() {
+         return Ok(());
+     }
+     let event_id = SecurityEventId::new_uuid4();
+@@ -65,7 +65,7 @@ pub(crate) async fn resolve_proxy(
+         &evaluation.event,
+         super::super::current_unix_ms(),
+     )?;
+-    evaluation.enforcement.ask_id = Some(ask_id);
++    evaluation.enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     // No upstream descriptor or side effect exists here. Persist the pending
+     // event before the coordinator can offer a decision to a client.
+     super::super::emission::emit_security_write_with(WriteOp::SecurityAskEvent(pending), |op| ledger.write(op)).await?;
+@@ -98,8 +98,8 @@ fn request(
+ ) -> Result<ApprovalRequest, String> {
+     let request = ApprovalRequest {
+         ask_id: enforcement
+-            .ask_id
+-            .as_ref()
++            .action
++            .ask_id()
+             .ok_or("missing original approval id")?
+             .as_str()
+             .into(),
+@@ -166,10 +166,11 @@ fn apply(
+     outcome: ApprovalOutcome,
+ ) -> Result<(), String> {
+     let ask_id = enforcement
+-        .ask_id
+-        .as_ref()
++        .action
++        .ask_id()
+         .ok_or("missing original approval id")?
+-        .as_str();
++        .as_str()
++        .to_owned();
+     let allowed = outcome.is_allowed() && event.decision.effective == SecurityDecisionKind::Ask;
+     let status = if allowed {
+         SecurityAskStatus::Approved
+@@ -178,7 +179,7 @@ fn apply(
+     };
+     *enforcement = enforcement
+         .with_ask_resolution(
+-            ask_id,
++            &ask_id,
+             status,
+             Some(if allowed {
+                 "human approved original operation"
+diff --git a/crates/capsem-core/src/security_engine/approval/tests.rs b/crates/capsem-core/src/security_engine/approval/tests.rs
+index 81b2295d54..3d88c539b5 100644
+--- a/crates/capsem-core/src/security_engine/approval/tests.rs
++++ b/crates/capsem-core/src/security_engine/approval/tests.rs
+@@ -105,11 +105,13 @@ async fn unresolved_original_emission_is_blocked_without_a_capability() {
+         event,
+         rule_events: vec![],
+         enforcement: SecurityEnforcementDecision {
+-            action: SecurityEnforcementAction::Ask,
++            action: SecurityEnforcementAction::Ask {
++                ask_id: Some(SecurityEventId::new_uuid4()),
++            },
+             rule_id: Some("test.ask".into()),
+             rule_name: Some("Ask".into()),
+             reason: None,
+-            ask_id: Some(SecurityEventId::new_uuid4()),
++            resolved_ask_id: None,
+         },
+     };
+     resolve_emission(&db, None, &mut emission, 0).await.unwrap();
+diff --git a/crates/capsem-core/src/security_engine/mod.rs b/crates/capsem-core/src/security_engine/mod.rs
+index b4a73889d2..3cbf2630a9 100644
+--- a/crates/capsem-core/src/security_engine/mod.rs
++++ b/crates/capsem-core/src/security_engine/mod.rs
+@@ -144,7 +144,7 @@ fn apply_plugin_decision_to_emission_labelled(
+         SecurityDecisionKind::Allow => {}
+         SecurityDecisionKind::Ask => {
+             if emission.enforcement.is_allowed() {
+-                emission.enforcement.action = SecurityEnforcementAction::Ask;
++                emission.enforcement.action = SecurityEnforcementAction::Ask { ask_id: None };
+                 emission.enforcement.reason = Some(format!("{boundary} requires plugin approval"));
+             }
+         }
+@@ -538,7 +538,7 @@ pub struct SecurityEnforcementDecision {
+     pub rule_id: Option<String>,
+     pub rule_name: Option<String>,
+     pub reason: Option<String>,
+-    pub ask_id: Option<SecurityEventId>,
++    pub resolved_ask_id: Option<SecurityEventId>,
+ }
+ 
+ impl SecurityEnforcementDecision {
+@@ -548,7 +548,7 @@ pub fn allow() -> Self {
+             rule_id: None,
+             rule_name: None,
+             reason: None,
+-            ask_id: None,
++            resolved_ask_id: None,
+         }
+     }
+ 
+@@ -556,20 +556,19 @@ pub fn is_allowed(&self) -> bool {
+         matches!(self.action, SecurityEnforcementAction::Allow)
+     }
+ 
+-    /// Apply an ask's resolution. It takes the three things it reads rather
+-    /// than a whole `SecurityAskEvent`: a recorded resolution keeps no payload.
++    /// Apply an ask's resolution, consuming `Ask { ask_id }` into `resolved_ask_id`.
+     pub fn with_ask_resolution(
+         &self,
+         ask_id: &str,
+         status: SecurityAskStatus,
+         reason: Option<&str>,
+     ) -> Result<Self, SecurityActionError> {
+-        if !matches!(self.action, SecurityEnforcementAction::Ask) {
++        let SecurityEnforcementAction::Ask { ask_id: pending_id } = &self.action else {
+             return Err(SecurityActionError::new(
+                 "only ask enforcement decisions can consume ask resolutions",
+             ));
+-        }
+-        if self.ask_id.as_ref().map(SecurityEventId::as_str) != Some(ask_id) {
++        };
++        if pending_id.as_ref().map(SecurityEventId::as_str) != Some(ask_id) {
+             return Err(SecurityActionError::new(format!(
+                 "ask resolution '{ask_id}' does not match enforcement ask id"
+             )));
+@@ -586,15 +585,15 @@ pub fn with_ask_resolution(
+             rule_id: self.rule_id.clone(),
+             rule_name: self.rule_name.clone(),
+             reason: reason.map(str::to_string).or_else(|| self.reason.clone()),
+-            ask_id: self.ask_id.clone(),
++            resolved_ask_id: pending_id.clone(),
+         })
+     }
+ }
+ 
+-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum SecurityEnforcementAction {
+     Allow,
+-    Ask,
++    Ask { ask_id: Option<SecurityEventId> },
+     Block,
+ }
+ 
+@@ -1553,15 +1552,6 @@ fn json_string(value: Option<&serde_json::Value>) -> Option<PolicySubjectValue<'
+     value.map(|value| PolicySubjectValue::String(Cow::Owned(value.to_string())))
+ }
+ 
+-impl SecurityEnforcementAction {
+-    pub const fn as_str(self) -> &'static str {
+-        match self {
+-            Self::Allow => "allow",
+-            Self::Ask => "ask",
+-            Self::Block => "block",
+-        }
+-    }
+-}
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct SecurityActionError {
+diff --git a/crates/capsem-core/src/security_engine/network/ledger.rs b/crates/capsem-core/src/security_engine/network/ledger.rs
+index a31e813b7a..ca402d0786 100644
+--- a/crates/capsem-core/src/security_engine/network/ledger.rs
++++ b/crates/capsem-core/src/security_engine/network/ledger.rs
+@@ -71,7 +71,9 @@ pub async fn evaluate_and_record(
+             emit_matching_security_rules_with_decision(&self.db, id, event.event_type, &rules, &event, timestamp)
+                 .await
+                 .map_err(SecurityActionError::new)?;
+-        decision.ask_id = emission.enforcement.ask_id;
++        if decision.action.is_ask() {
++            decision.action = emission.enforcement.action;
++        }
+         Ok(decision)
+     }
+ }
+diff --git a/crates/capsem-core/src/security_engine/network/tests.rs b/crates/capsem-core/src/security_engine/network/tests.rs
+index e071124278..fb95c374cf 100644
+--- a/crates/capsem-core/src/security_engine/network/tests.rs
++++ b/crates/capsem-core/src/security_engine/network/tests.rs
+@@ -190,7 +190,7 @@ fn network_authorization_retains_plugin_escalation_and_default_deny() {
+ fn network_authorization_retains_plugin_escalation_and_default_deny() {
+     for (text, mode, expected) in [
+         (ALLOW_REDIS, SecurityPluginMode::Allow, SecurityEnforcementAction::Allow),
+-        (ALLOW_REDIS, SecurityPluginMode::Ask, SecurityEnforcementAction::Ask),
++        (ALLOW_REDIS, SecurityPluginMode::Ask, SecurityEnforcementAction::Ask { ask_id: None }),
+         (ALLOW_REDIS, SecurityPluginMode::Block, SecurityEnforcementAction::Block),
+         ("", SecurityPluginMode::Allow, SecurityEnforcementAction::Block),
+     ] {
+diff --git a/crates/capsem-core/src/security_engine/rule_decision.rs b/crates/capsem-core/src/security_engine/rule_decision.rs
+index 86f812b365..dcd17b9e1a 100644
+--- a/crates/capsem-core/src/security_engine/rule_decision.rs
++++ b/crates/capsem-core/src/security_engine/rule_decision.rs
+@@ -44,7 +44,7 @@ pub(super) fn apply_event_decision_to_enforcement(
+         SecurityDecisionKind::Block => enforcement.action = SecurityEnforcementAction::Block,
+         SecurityDecisionKind::Ask => {
+             if matches!(enforcement.action, SecurityEnforcementAction::Allow) {
+-                enforcement.action = SecurityEnforcementAction::Ask;
++                enforcement.action = SecurityEnforcementAction::Ask { ask_id: None };
+             }
+         }
+         SecurityDecisionKind::Allow => {}
+@@ -84,7 +84,7 @@ pub(super) fn security_enforcement_decision(
+     SecurityEnforcementDecision {
+         action: match rule.action {
+             SecurityRuleAction::Allow => SecurityEnforcementAction::Allow,
+-            SecurityRuleAction::Ask => SecurityEnforcementAction::Ask,
++            SecurityRuleAction::Ask => SecurityEnforcementAction::Ask { ask_id: None },
+             SecurityRuleAction::Block => SecurityEnforcementAction::Block,
+             SecurityRuleAction::Preprocess | SecurityRuleAction::Rewrite | SecurityRuleAction::Postprocess => {
+                 SecurityEnforcementAction::Allow
+@@ -93,6 +93,27 @@ pub(super) fn security_enforcement_decision(
+         rule_id: Some(rule.rule_id.clone()),
+         rule_name: Some(rule.name.clone()),
+         reason: rule.reason.clone(),
+-        ask_id: None,
++        resolved_ask_id: None,
++    }
++}
++
++impl SecurityEnforcementAction {
++    pub const fn is_ask(&self) -> bool {
++        matches!(self, Self::Ask { .. })
++    }
++
++    pub const fn ask_id(&self) -> Option<&SecurityEventId> {
++        match self {
++            Self::Ask { ask_id } => ask_id.as_ref(),
++            Self::Allow | Self::Block => None,
++        }
++    }
++
++    pub const fn as_str(&self) -> &'static str {
++        match self {
++            Self::Allow => "allow",
++            Self::Ask { .. } => "ask",
++            Self::Block => "block",
++        }
+     }
+ }
+diff --git a/crates/capsem-core/src/security_engine/rule_emission.rs b/crates/capsem-core/src/security_engine/rule_emission.rs
+index 066c70f594..c70497d24e 100644
+--- a/crates/capsem-core/src/security_engine/rule_emission.rs
++++ b/crates/capsem-core/src/security_engine/rule_emission.rs
+@@ -150,7 +150,10 @@ async fn emit_rule_rows(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++    }
++    if recorded == RuleRowDecision::Enforced && enforcement.action.is_ask() {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+         };
+@@ -164,7 +167,7 @@ async fn emit_rule_rows(
+             timestamp_unix_ms,
+         )?;
+         writes.push(WriteOp::SecurityAskEvent(ask_event));
+-        enforcement.ask_id = Some(ask_id);
++        enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     }
+     let admitted = futures::future::join_all(writes.into_iter().map(|write| emit_security_write(db, write))).await;
+     if admitted.iter().any(Option::is_none) {
+@@ -224,7 +227,10 @@ fn emit_rule_rows_blocking(
+         rule_events.push(rule_event);
+         emitted += 1;
+     }
+-    if recorded == RuleRowDecision::Enforced && matches!(enforcement.action, SecurityEnforcementAction::Ask) {
++    if decision_state.effective == SecurityDecisionKind::Block {
++        enforcement.action = SecurityEnforcementAction::Block;
++    }
++    if recorded == RuleRowDecision::Enforced && enforcement.action.is_ask() {
+         let Some(rule) = selected_rule else {
+             return Err("ask enforcement decision did not carry a rule".to_string());
+         };
+@@ -236,7 +242,7 @@ fn emit_rule_rows_blocking(
+             &enriched_event,
+             timestamp_unix_ms,
+         )?;
+-        enforcement.ask_id = Some(ask_id);
++        enforcement.action = SecurityEnforcementAction::Ask { ask_id: Some(ask_id) };
+     }
+     Ok(SecurityRuleEmission {
+         event_id,
+diff --git a/crates/capsem-core/src/security_engine/tests/ask_ledger.rs b/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
+index 41595ae678..7f3d3ceeb6 100644
+--- a/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
++++ b/crates/capsem-core/src/security_engine/tests/ask_ledger.rs
+@@ -42,7 +42,7 @@ async fn proxy_pending_approval_is_flushed_and_emitted_through_shared_telemetry(
+     let reader = capsem_logger::DbReader::open(&path).unwrap();
+     let rows = reader.recent_security_ask_events(10).unwrap();
+     assert_eq!(rows.len(), 1);
+-    assert_eq!(rows[0].ask_id, evaluation.enforcement.ask_id.unwrap().as_str());
++    assert_eq!(rows[0].ask_id, evaluation.enforcement.resolved_ask_id.unwrap().as_str());
+     assert_eq!(rows[0].event_id, evaluation.approval_event_id.unwrap().as_str());
+     assert_eq!(rows[0].rule_id, "profiles.rules.ask_proxy");
+     assert_eq!(rows[0].status, capsem_logger::SecurityAskStatus::Pending);
+@@ -164,11 +164,12 @@ async fn ask_enforcement_writes_pending_and_resolution_controls_materialization(
+     .unwrap();
+ 
+     assert_eq!(emission.emitted, 1);
+-    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Ask);
++    assert!(emission.enforcement.action.is_ask());
+     let ask_id = emission
+         .enforcement
+-        .ask_id
+-        .clone()
++        .action
++        .ask_id()
++        .cloned()
+         .expect("ask decision must return ask_id");
+     let ask_rule = rules
+         .rules()
+diff --git a/crates/capsem-core/src/security_engine/tests/boundary_events.rs b/crates/capsem-core/src/security_engine/tests/boundary_events.rs
+index 41089eb92d..7d8c08214b 100644
+--- a/crates/capsem-core/src/security_engine/tests/boundary_events.rs
++++ b/crates/capsem-core/src/security_engine/tests/boundary_events.rs
+@@ -3,11 +3,13 @@ fn denied_ask_resolution_blocks_like_block() {
+ #[test]
+ fn denied_ask_resolution_blocks_like_block() {
+     let decision = SecurityEnforcementDecision {
+-        action: SecurityEnforcementAction::Ask,
++        action: SecurityEnforcementAction::Ask {
++            ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        },
+         rule_id: Some("profiles.rules.ask_openai".to_string()),
+         rule_name: Some("ask_openai".to_string()),
+         reason: None,
+-        ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        resolved_ask_id: None,
+     };
+     let denied = capsem_logger::SecurityAskEvent::pending(capsem_logger::SecurityAskPending {
+         timestamp_unix_ms: 1_789_000_000_290,
+diff --git a/crates/capsem-core/src/security_engine/tests/materialization.rs b/crates/capsem-core/src/security_engine/tests/materialization.rs
+index 190e78538b..2cdca78b85 100644
+--- a/crates/capsem-core/src/security_engine/tests/materialization.rs
++++ b/crates/capsem-core/src/security_engine/tests/materialization.rs
+@@ -76,14 +76,16 @@ fn http_materializer_requires_allow_enforcement_decision() {
+         rule_id: Some("corp.rules.block_openai".to_string()),
+         rule_name: Some("block_openai".to_string()),
+         reason: Some("blocked".to_string()),
+-        ask_id: None,
++        resolved_ask_id: None,
+     };
+     let ask = SecurityEnforcementDecision {
+-        action: SecurityEnforcementAction::Ask,
++        action: SecurityEnforcementAction::Ask {
++            ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        },
+         rule_id: Some("profiles.rules.ask_openai".to_string()),
+         rule_name: Some("ask_openai".to_string()),
+         reason: None,
+-        ask_id: Some(SecurityEventId::parse("abcdef123456").unwrap()),
++        resolved_ask_id: None,
+     };
+ 
+     let block_error = materialize_http_request_for_upstream_after_enforcement(&event, &block)
+diff --git a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+index 7842152e96..bae4ce290c 100644
+--- a/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
++++ b/crates/capsem-core/src/security_engine/tests/plugin_boundaries.rs
+@@ -43,19 +43,20 @@ fn boundary_enforcement_for(
+ 
+ #[test]
+ fn plugin_modes_escalate_the_boundary_decision_at_both_stages() {
+-    use SecurityEnforcementAction::{Allow, Ask, Block};
++    use SecurityEnforcementAction::{Allow, Block};
+     use SecurityPluginMode as Mode;
++    let ask = || SecurityEnforcementAction::Ask { ask_id: None };
+ 
+     // (rule action, plugin, mode, content, expected enforcement)
+     let matrix = [
+         // A postprocess plugin used to be read for `block` only, so `ask` was
+         // silently downgraded to `allow`.
+-        ("allow", "dummy_post_allow", Mode::Ask, "plain", Ask),
++        ("allow", "dummy_post_allow", Mode::Ask, "plain", ask()),
+         ("allow", "dummy_post_allow", Mode::Block, "plain", Block),
+         ("allow", "dummy_post_allow", Mode::Allow, "plain", Allow),
+         ("allow", "dummy_post_allow", Mode::Rewrite, "plain", Allow),
+         // A preprocess plugin has always been read for both.
+-        ("allow", "dummy_pre_eicar", Mode::Ask, "EICAR", Ask),
++        ("allow", "dummy_pre_eicar", Mode::Ask, "EICAR", ask()),
+         ("allow", "dummy_pre_eicar", Mode::Block, "EICAR", Block),
+         ("allow", "dummy_pre_eicar", Mode::Allow, "EICAR", Allow),
+         // A plugin that does not apply leaves the rule verdict alone.
+@@ -65,7 +66,7 @@ fn plugin_modes_escalate_the_boundary_decision_at_both_stages() {
+         ("block", "dummy_post_allow", Mode::Allow, "plain", Block),
+         ("block", "dummy_post_allow", Mode::Ask, "plain", Block),
+         ("block", "dummy_pre_eicar", Mode::Allow, "EICAR", Block),
+-        ("ask", "dummy_post_allow", Mode::Allow, "plain", Ask),
++        ("ask", "dummy_post_allow", Mode::Allow, "plain", ask()),
+         ("ask", "dummy_post_allow", Mode::Block, "plain", Block),
+         // A disabled plugin never runs, whatever the stage.
+         ("allow", "dummy_post_allow", Mode::Disable, "plain", Allow),
+@@ -115,7 +116,7 @@ fn postprocess_plugin_ask_is_recorded_on_the_event_and_the_decision() {
+ 
+     assert_eq!(
+         evaluation.enforcement.action,
+-        SecurityEnforcementAction::Ask,
++        SecurityEnforcementAction::Ask { ask_id: None },
+         "enforcement must agree with the decision state the plugin produced"
+     );
+     assert_eq!(evaluation.event.decision.effective, SecurityDecisionKind::Ask);
+@@ -258,9 +259,9 @@ async fn process_exec_boundary_asks_when_the_rule_asks() {
+     .expect("boundary evaluates")
+     .expect("boundary writes a primary row");
+ 
+-    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Ask);
++    assert!(emission.enforcement.action.is_ask());
+     assert!(
+-        emission.enforcement.ask_id.is_some(),
++        emission.enforcement.action.ask_id().is_some(),
+         "an asking exec boundary must leave a pending ask on the ledger"
+     );
+ 
+@@ -309,6 +310,49 @@ async fn process_exec_boundary_honors_a_blocking_plugin() {
+     writer.shutdown_blocking();
+ }
+ 
++#[tokio::test]
++async fn process_exec_boundary_blocking_plugin_on_ask_rule_leaves_no_pending_ask() {
++    let tmp = tempfile::tempdir().unwrap();
++    let db_path = tmp.path().join("session.db");
++    let writer = capsem_logger::DbWriter::open(&db_path, 32).unwrap();
++    let rules = exec_boundary_rules("ask");
++    let mut plugin_policy = BTreeMap::new();
++    plugin_policy.insert(
++        "dummy_post_allow".to_string(),
++        SecurityPluginConfig {
++            mode: SecurityPluginMode::Block,
++            detection_level: crate::net::policy_config::DetectionLevel::Critical,
++            content: Default::default(),
++        },
++    );
++
++    let emission = emit_process_exec_security_boundary(
++        &writer,
++        &rules,
++        plugin_policy,
++        exec_event(11, "curl https://evil.test"),
++    )
++    .await
++    .expect("boundary evaluates")
++    .expect("boundary writes a primary row");
++
++    assert_eq!(emission.enforcement.action, SecurityEnforcementAction::Block);
++    assert!(emission.enforcement.action.ask_id().is_none());
++    assert!(emission.enforcement.resolved_ask_id.is_none());
++
++    writer.flush().await;
++    writer.shutdown_blocking();
++    let conn = rusqlite::Connection::open(&db_path).unwrap();
++    let pending: i64 = conn
++        .query_row(
++            "SELECT count(*) FROM security_ask_events WHERE status = 'pending'",
++            [],
++            |row| row.get(0),
++        )
++        .unwrap();
++    assert_eq!(pending, 0);
++}
++
+ fn allow_everything_file_rules() -> SecurityRuleSet {
+     let profile = SecurityRuleProfile::parse_toml(
+         r#"
+diff --git a/crates/capsem-core/src/security_engine/tests/story.rs b/crates/capsem-core/src/security_engine/tests/story.rs
+index b234bda5e0..75a3203926 100644
+--- a/crates/capsem-core/src/security_engine/tests/story.rs
++++ b/crates/capsem-core/src/security_engine/tests/story.rs
+@@ -90,8 +90,9 @@ async fn session_db_regenerates_rule_enforcement_detection_and_ask_story() {
+     .unwrap();
+     let ask_id = ask_emission
+         .enforcement
+-        .ask_id
+-        .clone()
++        .action
++        .ask_id()
++        .cloned()
+         .expect("ask decision must return ask_id");
+     let ask_rule = ask_rules
+         .rules()
+diff --git a/crates/capsem-foundation/src/unix/contained.rs b/crates/capsem-foundation/src/unix/contained.rs
+index 39146fb308..08d4bfbf9b 100644
+--- a/crates/capsem-foundation/src/unix/contained.rs
++++ b/crates/capsem-foundation/src/unix/contained.rs
+@@ -27,10 +27,15 @@ pub struct ContainedDir {
+     path: PathBuf,
+ }
+ 
++/// Maximum intra-root symlink hops resolved by [`ContainedDir::resolve_in_root`].
++pub const MAX_CONTAINED_SYMLINK_HOPS: usize = 40;
++
+ /// The safe file-open shapes supported below a containment root.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct ContainedOpenOptions {
++    read: bool,
+     write: bool,
++    create: bool,
+     append: bool,
+     truncate: bool,
+     exclusive: bool,
+@@ -64,7 +69,9 @@ impl ContainedOpenOptions {
+ impl ContainedOpenOptions {
+     pub const fn read_only() -> Self {
+         Self {
++            read: true,
+             write: false,
++            create: false,
+             append: false,
+             truncate: false,
+             exclusive: false,
+@@ -74,7 +81,9 @@ pub const fn read_only() -> Self {
+ 
+     pub const fn write_create(mode: u32) -> Self {
+         Self {
++            read: false,
+             write: true,
++            create: true,
+             append: false,
+             truncate: false,
+             exclusive: false,
+@@ -86,7 +95,9 @@ pub const fn write_create(mode: u32) -> Self {
+     /// including a symlink or a dangling one.
+     pub const fn write_create_new(mode: u32) -> Self {
+         Self {
++            read: false,
+             write: true,
++            create: true,
+             append: false,
+             truncate: false,
+             exclusive: true,
+@@ -96,7 +107,9 @@ pub const fn write_create_new(mode: u32) -> Self {
+ 
+     pub const fn write_create_truncate(mode: u32) -> Self {
+         Self {
++            read: false,
+             write: true,
++            create: true,
+             append: false,
+             truncate: true,
+             exclusive: false,
+@@ -107,7 +120,9 @@ pub const fn write_create_truncate(mode: u32) -> Self {
+     /// Append-only creation below a held directory, without reopening its path.
+     pub const fn append_create(mode: u32) -> Self {
+         Self {
++            read: false,
+             write: true,
++            create: true,
+             append: true,
+             truncate: false,
+             exclusive: false,
+@@ -115,9 +130,42 @@ pub const fn append_create(mode: u32) -> Self {
+         }
+     }
+ 
++    /// Open an existing regular file on behalf of FUSE without `O_CREAT`.
++    pub const fn fuse_existing(readable: bool, writable: bool, append: bool, truncate: bool) -> Self {
++        Self {
++            read: readable,
++            write: writable,
++            create: false,
++            append,
++            truncate,
++            exclusive: false,
++            mode: 0,
++        }
++    }
++
++    /// Create a new regular file exclusively (`O_CREAT | O_EXCL`) on behalf of FUSE.
++    pub const fn fuse_create_new(readable: bool, append: bool, mode: u32) -> Self {
++        Self {
++            read: readable,
++            write: true,
++            create: true,
++            append,
++            truncate: false,
++            exclusive: true,
++            mode,
++        }
++    }
++
+     fn flags(self) -> OFlag {
++        let mut flags = match (self.read, self.write) {
++            (true, true) => OFlag::O_RDWR,
++            (false, true) => OFlag::O_WRONLY,
++            _ => OFlag::O_RDONLY,
++        };
+         if self.write {
+-            let mut flags = OFlag::O_WRONLY | OFlag::O_CREAT;
++            if self.create {
++                flags |= OFlag::O_CREAT;
++            }
+             if self.append {
+                 flags |= OFlag::O_APPEND;
+             }
+@@ -127,10 +175,8 @@ fn flags(self) -> OFlag {
+             if self.exclusive {
+                 flags |= OFlag::O_EXCL;
+             }
+-            flags
+-        } else {
+-            OFlag::O_RDONLY
+         }
++        flags
+     }
+ }
+ 
+@@ -731,6 +777,137 @@ pub fn visit_entries(&self, mut visit: impl FnMut(ContainedEntry) -> io::Result<
+         }
+         Ok(())
+     }
++
++    /// Check whether a direct child exists (any file type, without following links).
++    pub fn child_exists_no_follow(&self, name: &OsStr) -> io::Result<bool> {
++        check_component(name)?;
++        match fstatat(Some(self.fd.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
++            Ok(_) => Ok(true),
++            Err(Errno::ENOENT) => Ok(false),
++            Err(error) => Err(error.into()),
++        }
++    }
++
++    /// List `(name, st_ino, st_mode)` from the open directory descriptor without following links.
++    pub fn fuse_entries(&self) -> io::Result<Vec<(OsString, u64, u32)>> {
++        let mut directory = self.directory_stream()?;
++        let mut out = Vec::new();
++        for entry in directory.iter() {
++            let entry = entry?;
++            let name = OsStr::from_bytes(entry.file_name().to_bytes());
++            if name == "." || name == ".." {
++                continue;
++            }
++            let Ok(stat) = fstatat(Some(self.fd.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
++                continue;
++            };
++            #[allow(clippy::unnecessary_cast)]
++            out.push((name.to_owned(), stat.st_ino as u64, stat.st_mode as u32));
++        }
++        Ok(out)
++    }
++
++    /// Open a direct regular child without following symlinks, refusing non-regular files with `PermissionDenied`.
++    pub fn open_direct_regular_file(&self, name: &OsStr, options: ContainedOpenOptions) -> io::Result<File> {
++        check_component(name)?;
++        if options.truncate && !options.write {
++            return Err(Errno::EINVAL.into());
++        }
++        let flags = options.flags() | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
++        let fd = openat(Some(self.fd.as_raw_fd()), name, flags, permission_mode(options.mode))?;
++        let file = File::from(owned(fd));
++        if !file.metadata()?.is_file() {
++            return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++        }
++        Ok(file)
++    }
++
++    /// Resolve `rel` strictly beneath this containment root via descriptor-relative
++    /// `openat` + `readlinkat`, allowing intra-root symlinks (`<= 40` hops) while
++    /// rejecting any `..` above `self` or symlink target outside `self.path`.
++    pub fn resolve_in_root(&self, rel: &Path) -> io::Result<(Self, Option<OsString>)> {
++        let mut dir_stack: Vec<Self> = vec![self.try_clone()?];
++        let mut pending: Vec<OsString> = Vec::new();
++        for comp in rel.components().rev() {
++            match comp {
++                Component::Normal(name) => pending.push(name.to_owned()),
++                Component::CurDir => {}
++                _ => {
++                    return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++                }
++            }
++        }
++
++        let mut hops = 0usize;
++        while let Some(seg) = pending.pop() {
++            if seg == "." {
++                continue;
++            }
++            if seg == ".." {
++                if dir_stack.len() <= 1 {
++                    return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++                }
++                dir_stack.pop();
++                continue;
++            }
++            let current = dir_stack.last().expect("root frame always present");
++            if let Some(target) = current.read_link(&seg)? {
++                hops += 1;
++                if hops > MAX_CONTAINED_SYMLINK_HOPS {
++                    return Err(Errno::ELOOP.into());
++                }
++                let target_path = Path::new(&target);
++                let effective_target = if target_path.is_absolute() {
++                    let Ok(stripped) = target_path.strip_prefix(&self.path) else {
++                        return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++                    };
++                    dir_stack.truncate(1);
++                    stripped
++                } else {
++                    target_path
++                };
++                let mut parts = Vec::new();
++                for comp in effective_target.components() {
++                    match comp {
++                        Component::CurDir => {}
++                        Component::ParentDir => parts.push(OsString::from("..")),
++                        Component::Normal(n) => parts.push(n.to_owned()),
++                        Component::RootDir | Component::Prefix(_) => {
++                            return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++                        }
++                    }
++                }
++                for part in parts.into_iter().rev() {
++                    pending.push(part);
++                }
++                continue;
++            }
++            if pending.is_empty() {
++                if !current.child_exists_no_follow(&seg)? {
++                    return Err(Errno::ENOENT.into());
++                }
++                let parent = dir_stack.pop().expect("current frame present");
++                return Ok((parent, Some(seg)));
++            }
++            let child_dir = current.descend(&seg)?;
++            dir_stack.push(child_dir);
++        }
++        Ok((dir_stack.pop().expect("root frame present"), None))
++    }
++
++    /// Resolve `rel` beneath `self` and open the final regular file via `openat(..., O_NOFOLLOW)`.
++    pub fn open_resolved_regular_file(
++        &self,
++        rel: &Path,
++        options: ContainedOpenOptions,
++    ) -> io::Result<(File, PathBuf)> {
++        let (parent_dir, Some(leaf_name)) = self.resolve_in_root(rel)? else {
++            return Err(io::Error::from_raw_os_error(Errno::EACCES as i32));
++        };
++        let resolved_path = parent_dir.path().join(&leaf_name);
++        let file = parent_dir.open_direct_regular_file(&leaf_name, options)?;
++        Ok((file, resolved_path))
++    }
+ }
+ 
+ fn identity_of(stat: &nix::sys::stat::FileStat) -> EntryIdentity {
+diff --git a/crates/capsem-process/src/cables.rs b/crates/capsem-process/src/cables.rs
+index 585f18fb04..5687775f71 100644
+--- a/crates/capsem-process/src/cables.rs
++++ b/crates/capsem-process/src/cables.rs
+@@ -164,8 +164,8 @@ pub(crate) async fn expect(
+         let audit = self.publisher.private_link_audit(network, address)?;
+         let action = audit.authorize().await?;
+         if action != SecurityEnforcementAction::Allow {
+-            let reason = match action {
+-                SecurityEnforcementAction::Ask => NetworkReason::ApprovalRequired,
++            let reason = match &action {
++                SecurityEnforcementAction::Ask { .. } => NetworkReason::ApprovalRequired,
+                 _ => NetworkReason::Blocked,
+             };
+             audit
+@@ -173,7 +173,7 @@ pub(crate) async fn expect(
+                 .await?;
+             anyhow::bail!(
+                 "this VM's policy {} the link",
+-                if action == SecurityEnforcementAction::Ask {
++                if action.is_ask() {
+                     "holds for approval"
+                 } else {
+                     "blocks"
+diff --git a/crates/capsem-process/src/ipc/file_boundary.rs b/crates/capsem-process/src/ipc/file_boundary.rs
+index 801ec9bede..e484500c48 100644
+--- a/crates/capsem-process/src/ipc/file_boundary.rs
++++ b/crates/capsem-process/src/ipc/file_boundary.rs
+@@ -189,7 +189,7 @@ pub(crate) async fn emit_explicit_file_security_event(
+     if mutating_file_rewrite(&emission.event) && !boundary.complete_text {
+         return Err("file rewrite requires complete UTF-8 inspection within the content limit".into());
+     }
+-    let held_bytes = if emission.enforcement.action == capsem_core::security_engine::SecurityEnforcementAction::Ask {
++    let held_bytes = if emission.enforcement.action.is_ask() {
+         // Include semantic metadata and plugin-produced content as well as
+         // original bytes. A tiny preview or expanding rewrite cannot buy a
+         // larger live continuation than the shared retained-memory admission.
+diff --git a/crates/capsem-process/src/vsock/exec_dispatch.rs b/crates/capsem-process/src/vsock/exec_dispatch.rs
+index 41298bb65a..e1bde08536 100644
+--- a/crates/capsem-process/src/vsock/exec_dispatch.rs
++++ b/crates/capsem-process/src/vsock/exec_dispatch.rs
+@@ -182,7 +182,7 @@ async fn resolve_approval(
+         cancellation: &Arc<tokio_util::sync::CancellationToken>,
+     ) -> Result<(), String> {
+         use capsem_proto::ipc::{ExecApprovalProgress, ProcessToService};
+-        if emission.enforcement.action != capsem_core::security_engine::SecurityEnforcementAction::Ask {
++        if !emission.enforcement.action.is_ask() {
+             return Ok(());
+         }
+         let (registered, registration) = tokio::sync::oneshot::channel();
+diff --git a/crates/capsem-process/src/vsock/tests/audit.rs b/crates/capsem-process/src/vsock/tests/audit.rs
+index ddae1d2801..faa1e28bc1 100644
+--- a/crates/capsem-process/src/vsock/tests/audit.rs
++++ b/crates/capsem-process/src/vsock/tests/audit.rs
+@@ -13,7 +13,7 @@ fn emission_with(
+             rule_id: rule_id.map(str::to_string),
+             rule_name: rule_id.map(str::to_string),
+             reason: reason.map(str::to_string),
+-            ask_id: None,
++            resolved_ask_id: None,
+         },
+         event: capsem_core::security_engine::SecurityEvent::new(
+             capsem_core::security_engine::RuntimeSecurityEventType::ProcessExec,
+@@ -49,7 +49,7 @@ fn exec_boundary_allows_only_an_allow_decision() {
+     let asked = exec_boundary_refusal(
+         3,
+         &Ok(Some(emission_with(
+-            Action::Ask,
++            Action::Ask { ask_id: None },
+             Some("profiles.rules.guard_curl"),
+             None,
+         ))),
+diff --git a/crates/capsem-process/src/vsock.rs b/crates/capsem-process/src/vsock.rs
+index e29642a6b7..a75796707f 100644
+--- a/crates/capsem-process/src/vsock.rs
++++ b/crates/capsem-process/src/vsock.rs
+@@ -656,7 +656,7 @@ fn exec_boundary_refusal(
+                 format!(
+                     "capsem: command {} by security rule: {rule}",
+                     match emission.enforcement.action {
+-                        capsem_core::security_engine::SecurityEnforcementAction::Ask => "requires approval",
++                        capsem_core::security_engine::SecurityEnforcementAction::Ask { .. } => "requires approval",
+                         _ => "blocked",
+                     }
+                 )
+diff --git a/tests/citadel/unix_boundary_debt.toml b/tests/citadel/unix_boundary_debt.toml
+index d81c1adf9d..1047b826ac 100644
+--- a/tests/citadel/unix_boundary_debt.toml
++++ b/tests/citadel/unix_boundary_debt.toml
+@@ -20,8 +20,8 @@
+ "crates/capsem-agent/src/vsock_io.rs" = "6d6ee5324842033a0b18abb541b96ccc720c124010da8aea1970eeeb4a9fac17"
+ "crates/capsem-agent/src/tun_pump.rs" = "b77a77db872cf985b6f4c3456c6d0594a850d434f084d2743903aac7ea9ed6c1"
+ "crates/capsem-core/src/hypervisor/apple_vz/machine.rs" = "12cb27de40f21a8a237b1b148e84a0d04e1e8e5512c422953cbe92e61858b771"
+-"crates/capsem-core/src/hypervisor/fuse/file_handles.rs" = "8c554b16db7c779aec5cb136aaa9f72d19a16ae58f9afbc6200ca7dbd45d8933"
+-"crates/capsem-core/src/hypervisor/fuse/inode_table.rs" = "8b6d76dfaeea22135bfe43e1f5bbb7db56645f62661f1dc98b83ae21ea83d128"
++"crates/capsem-core/src/hypervisor/fuse/file_handles.rs" = "6b73f75cf837cea218829fade815f498e9db8b8b0eb9511b9128dec5d0a1b6c3"
++"crates/capsem-core/src/hypervisor/fuse/inode_table.rs" = "bce45a9a6b60838a092adae8cd8972b06fd2588466ea0f02be371eacae0ad46d"
+ "crates/capsem-core/src/hypervisor/fuse/mod.rs" = "9d369eaa322adb9caa7bb31e0027add0954e2b1227bd0f6f94b4d7eca6e16de6"
+ "crates/capsem-core/src/hypervisor/kvm/mod.rs" = "85ae2c4d9a09c96a3ae2690112206a073b41d676a58a9f72ff637c5c462d098e"
+ "crates/capsem-core/src/hypervisor/kvm/sys.rs" = "a0e1f5ef3f9831d714922ee8a364f254ae97906b455b4cdf7b145d86378f4bb6"
+@@ -30,8 +30,8 @@
+ "crates/capsem-core/src/hypervisor/kvm/virtio_blk/fd_util.rs" = "380483007d81c4751ff3e79c5867ee4688a7e3a5ecdd11ee5be91235a85cd1c2"
+ "crates/capsem-core/src/hypervisor/kvm/virtio_console.rs" = "b0a92055b6ed9190b992f25a16b92b2aa0242b3c4be245d474410b0b2fa6cdeb"
+ "crates/capsem-core/src/hypervisor/kvm/virtio_fs/mod.rs" = "f3ce99ec68343009ffcab5ba74802fc3527361ee646109157d9ad55f443976be"
+-"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs" = "d1609f82667342a7f591030a22432f431c11cf6b5d6d20c065d6950ad2a4701d"
+-"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs" = "9f99917b8f9e273f2de49df5c515f41e154cb5ba2284c7b8e74f5dd80caf4a20"
++"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs" = "36ae4f046cef09c0d252a16aace485d098d0fe229a903efdd483f2dcb7204f5d"
++"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs" = "f8ff012e2b453cf6d35ad0c2a4626a6d3f3984f32628a13f6b2286d9c381d853"
+ "crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs" = "06c982d6cbb275581389236e768d6c1e0f8ae1a6be80fd64d8fe6652a5ddb1bd"
+ "crates/capsem-core/src/hypervisor/kvm/virtio_mmio.rs" = "f9797a518c8d6273151bc775f9a176a72f3b0a62e09cd4cd4fb636477b58627b"
+ "crates/capsem-core/src/hypervisor/kvm/virtio_vsock.rs" = "aca9188c7c4e56c0e15e8e4e420ed829cfe60306d0d64e4db67007e833f28bf5"

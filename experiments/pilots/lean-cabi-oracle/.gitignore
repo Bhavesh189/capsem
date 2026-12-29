@@ -1,0 +1,6 @@
+.lake/
+lake-manifest.json
+rust-bridge/target/
+rust-bridge/Cargo.lock
+build/
+!c_shim/*.c

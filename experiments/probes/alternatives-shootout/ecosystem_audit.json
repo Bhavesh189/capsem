@@ -1,0 +1,58 @@
+{
+  "repositories": [
+    {
+      "repo": "flux-rs/flux",
+      "stargazers_count": 946,
+      "forks_count": 50,
+      "open_issues_count": 170,
+      "default_branch": "main",
+      "archived": false,
+      "pushed_at": "2026-11-25T20:28:25Z",
+      "head_sha": "af01cac4766d",
+      "head_commit_date": "2026-11-25T18:52:21Z",
+      "head_commit_msg": "Toolchain upgrade to nightly-2026-11-23 (#1925)",
+      "latest_tags": [
+        "wick-eval-base"
+      ],
+      "toolchain_file": "rust-toolchain.toml",
+      "toolchain_content": "[toolchain]\nchannel = \"nightly-2026-11-23\"\ncomponents = [\"rust-src\", \"rustc-dev\", \"llvm-tools\", \"rustfmt\", \"clippy\"]"
+    },
+    {
+      "repo": "verse-lab/velvet",
+      "stargazers_count": 144,
+      "forks_count": 14,
+      "open_issues_count": 10,
+      "default_branch": "main",
+      "archived": false,
+      "pushed_at": "2026-11-24T04:25:10Z",
+      "head_sha": "ce0dc5c4082d",
+      "head_commit_date": "2026-11-24T04:25:10Z",
+      "head_commit_msg": "Allow ghost reads in a while loop's decreasing measure (#33)",
+      "latest_tags": [
+        "v4.35.0",
+        "v2.0"
+      ],
+      "toolchain_file": "lean-toolchain",
+      "toolchain_content": "leanprover/lean4:v4.35.0"
+    },
+    {
+      "repo": "creusot-rs/creusot",
+      "stargazers_count": 1984,
+      "forks_count": 112,
+      "open_issues_count": 104,
+      "default_branch": "master",
+      "archived": false,
+      "pushed_at": "2026-11-26T15:50:06Z",
+      "head_sha": "8763e2a9d5c6",
+      "head_commit_date": "2026-11-26T14:42:02Z",
+      "head_commit_msg": "Fix expand,mir,coma scripts (#2401)",
+      "latest_tags": [
+        "v0.15.0",
+        "v0.14.0",
+        "v0.13.0"
+      ],
+      "toolchain_file": "rust-toolchain",
+      "toolchain_content": "[toolchain]\nchannel = \"nightly-2026-10-26\"\ncomponents = [ \"rustfmt\", \"rustc-dev\", \"llvm-tools\" ]"
+    }
+  ]
+}

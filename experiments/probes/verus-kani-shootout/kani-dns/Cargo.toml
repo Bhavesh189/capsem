@@ -1,0 +1,22 @@
+[package]
+name = "kani-dns-probe"
+version = "0.1.0"
+edition = "2024"
+description = "Track 3 Kani 0.68.0 empirical lift of Capsem's 4 DNS fuzz targets + DomainMatcher"
+
+[features]
+default = []
+hickory-probe = ["dep:hickory-proto", "dep:anyhow"]
+
+[dependencies]
+anyhow = { version = "1", optional = true }
+hickory-proto = { version = "=0.26.3", default-features = false, features = ["std"], optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_dns_drop_ptr_cycle_guard)',
+    'cfg(mutant_dns_wrong_rcode)',
+    'cfg(mutant_dns_corrupt_id)',
+    'cfg(mutant_domain_wildcard_matches_base)',
+] }

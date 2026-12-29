@@ -1,0 +1,6 @@
+name = "rule_decision"
+version = "0.1.0"
+defaultTargets = ["RuleDecision"]
+
+[[lean_lib]]
+name = "RuleDecision"

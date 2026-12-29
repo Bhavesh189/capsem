@@ -1,0 +1,13 @@
+[package]
+name = "kani-dns-egress-probe"
+version = "0.1.0"
+edition = "2024"
+description = "C-05 delta Kani 0.68.0 probe: redirect cross-family filter, trailing-dot policy & guest dns_proxy wire Question::is_answered_by"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_c05_cross_family_redirect)',
+    'cfg(mutant_c05_skip_qr_check)',
+    'cfg(mutant_c05_skip_trailing_dot)',
+] }

@@ -1,0 +1,22 @@
+# Lean 4 / Lake build artifacts
+.lake/
+*.olean
+*.ilean
+*.trace
+*.c
+*.o
+
+# Rust / Cargo / Kani / Verus build artifacts
+target/
+*.llbc
+*.ullbc
+
+# Python / caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local jj / git workspaces & editor files
+/workspaces
+.workspace-owner.json
+.DS_Store

@@ -1,0 +1,21 @@
+[package]
+name = "virtiofs-budgets-kani"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_sg_drop_recheck_bytes)',
+    'cfg(mutant_sg_flip_floor_cmp)',
+    'cfg(mutant_sg_reset_written_zero)',
+    'cfg(mutant_sg_omit_statfs_withheld)',
+    'cfg(mutant_sg_fail_closed_on_err)',
+    'cfg(mutant_dl_mutate_on_enomem)',
+    'cfg(mutant_dl_leak_on_release)',
+    'cfg(mutant_dl_ignore_max_cap)',
+    'cfg(mutant_it_orphan_by_path_on_forget)',
+    'cfg(mutant_it_allow_forget_root)',
+    'cfg(mutant_it_skip_rename_invalidate_dest)',
+] }

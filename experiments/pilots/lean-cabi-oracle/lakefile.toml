@@ -1,0 +1,14 @@
+name = "lean_cabi_oracle"
+version = "0.1.0"
+defaultTargets = ["LeanCabiOracle"]
+
+[[require]]
+name = "rule_decision"
+path = "../../starter-rule-decision"
+
+[[require]]
+name = "cel_dnf_sigma"
+path = "../cel-dnf-sigma"
+
+[[lean_lib]]
+name = "LeanCabiOracle"

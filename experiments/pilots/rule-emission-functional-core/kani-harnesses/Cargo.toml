@@ -1,0 +1,18 @@
+[package]
+name = "rule-emission-kani"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rule-emission-contracts = { path = "../crates/rule-emission-contracts" }
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_allow_post_downgrade)',
+    'cfg(mutant_emit_ask_on_block_override)',
+    'cfg(mutant_emit_ask_on_as_arrived)',
+    'cfg(mutant_post_before_rules)',
+    'cfg(mutant_supplemental_on_primary_fail)',
+] }

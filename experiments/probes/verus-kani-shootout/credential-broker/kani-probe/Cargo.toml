@@ -1,0 +1,13 @@
+[package]
+name = "kani-credential-broker-probe"
+version = "0.1.0"
+edition = "2024"
+description = "Track 3 Kani 0.68.0 probe on Capsem credential_broker (host_is_or_under + Live Bug B3)"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(check_unfixed_b3)',
+    'cfg(mutant_host_allow_nodot_suffix)',
+    'cfg(mutant_b3_skip_plus_decode)',
+] }

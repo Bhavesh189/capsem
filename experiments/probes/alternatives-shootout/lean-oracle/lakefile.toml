@@ -1,0 +1,14 @@
+name = "lean_oracle"
+version = "0.1.0"
+defaultTargets = ["lean_oracle"]
+
+[[require]]
+name = "rule_decision"
+path = "../../../starter-rule-decision"
+
+[[lean_lib]]
+name = "Oracle"
+
+[[lean_exe]]
+name = "lean_oracle"
+root = "Oracle.Main"

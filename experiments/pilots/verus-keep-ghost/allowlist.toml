@@ -1,0 +1,28 @@
+# Explicit Trusted Computing Base (TCB) Allowlist for `capsem-policy-contracts`.
+#
+# Enforced mechanically by `scripts/audit_allowlist.py` using
+# `verus --crate-type=lib --no-verify --no-cheating`.
+#
+# Rules:
+#   1. Every `external_body`, `assume_specification`, or `axiom` item in the crate
+#      MUST appear below; any unallowlisted item or any `assume(...)`/`admit(...)`
+#      fails CI.
+#   2. Every stale entry not present in the crate fails CI.
+#   3. Every allowlisted `external_body` item MUST name a live `proptest!` function
+#      that exercises its exact contract at runtime.
+
+[external_body.parse_decision_kind_str]
+proptest = "proptest_parse_decision_kind_contract"
+test_file = "rust-grounding/tests/contract_grounding.rs"
+reason = "str::trim and str::eq_ignore_ascii_case lack vstd specifications"
+
+[external_body.looks_like_pii_seam]
+proptest = "proptest_looks_like_pii_contract"
+test_file = "rust-grounding/tests/contract_grounding.rs"
+reason = "production Capsem looks_like_pii uses regex::Regex + str::contains('@'), unmodeled in vstd"
+
+[assume_specification]
+# Intentionally empty.
+
+[axioms]
+# Intentionally empty.

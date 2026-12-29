@@ -1,0 +1,174 @@
+diff --git a/crates/capsem-config/src/condition.rs b/crates/capsem-config/src/condition.rs
+index 6306147..4903df2 100644
+--- a/crates/capsem-config/src/condition.rs
++++ b/crates/capsem-config/src/condition.rs
+@@ -40,6 +40,7 @@ enum ConditionAtom {
+         operator: ComparisonOperator,
+         expected: String,
+     },
++    Not(Box<ConditionAtom>),
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -154,6 +155,44 @@ where
+ 
+ impl ConditionAtom {
+     fn parse_with<F>(atom: &str, validate: &F) -> Result<Self, String>
++    where
++        F: Fn(&str) -> Result<(), String>,
++    {
++        if let Some(rest) = atom.strip_prefix('!') {
++            let rest = rest.trim();
++            if rest.is_empty() {
++                return Err("policy condition contains an empty negated CEL term".into());
++            }
++            if rest.starts_with('!') {
++                return Err("repeated CEL negation '!!' is not supported".into());
++            }
++            let (inner, parenthesized) = if rest.starts_with('(')
++                && rest.ends_with(')')
++                && outer_parens_wrap(rest)?
++            {
++                (strip_outer_grouping(rest)?, true)
++            } else {
++                (rest, false)
++            };
++            if inner.is_empty() {
++                return Err("policy condition contains an empty negated CEL term".into());
++            }
++            if contains_top_level_operator(inner, "||")? || contains_top_level_operator(inner, "&&")? {
++                return Err(
++                    "negation of compound CEL expressions is not supported; negate individual terms".into(),
++                );
++            }
++            if !parenthesized
++                && (find_operator(inner, "==")?.is_some() || find_operator(inner, "!=")?.is_some())
++            {
++                return Err(r#"negated CEL comparisons must be parenthesized as `!(field == "value")`"#.into());
++            }
++            return Ok(Self::Not(Box::new(Self::parse_unnegated_with(inner, validate)?)));
++        }
++        Self::parse_unnegated_with(atom, validate)
++    }
++
++    fn parse_unnegated_with<F>(atom: &str, validate: &F) -> Result<Self, String>
+     where
+         F: Fn(&str) -> Result<(), String>,
+     {
+@@ -254,6 +293,7 @@ impl ConditionAtom {
+                     ComparisonOperator::NotEq => !matches,
+                 })
+             }
++            Self::Not(inner) => Ok(!inner.evaluate(subject)?),
+         }
+     }
+ }
+diff --git a/crates/capsem-config/src/condition/tests.rs b/crates/capsem-config/src/condition/tests.rs
+index e621ed9..f84a6fc 100644
+--- a/crates/capsem-config/src/condition/tests.rs
++++ b/crates/capsem-config/src/condition/tests.rs
+@@ -218,3 +218,36 @@ fn absent_and_non_string_fields_never_match_equality() {
+     assert!(!cond.evaluate(&json!({ "http": { "path": 0 } })).unwrap_or(false));
+     assert!(!cond.evaluate(&json!({ "http": { "path": null } })).unwrap_or(false));
+ }
++
++
++#[test]
++fn negated_atoms_hold_for_missing_null_and_mismatching_fields() {
++    let not_eq = compile(r#"!(http.method == "GET")"#);
++    assert!(!not_eq.evaluate(&json!({ "http": { "method": "GET" } })).unwrap());
++    assert!(not_eq.evaluate(&json!({ "http": { "method": "POST" } })).unwrap());
++    assert!(not_eq.evaluate(&json!({ "http": {} })).unwrap());
++    assert!(not_eq.evaluate(&json!({ "http": { "method": null } })).unwrap());
++
++    let not_has = compile(r#"!has(http.method)"#);
++    assert!(not_has.evaluate(&json!({ "http": {} })).unwrap());
++    assert!(!not_has.evaluate(&json!({ "http": { "method": null } })).unwrap());
++    assert!(!not_has.evaluate(&json!({ "http": { "method": "GET" } })).unwrap());
++
++    let not_contains = compile(r#"!http.path.contains("admin")"#);
++    assert!(not_contains.evaluate(&json!({ "http": {} })).unwrap());
++    assert!(not_contains.evaluate(&json!({ "http": { "path": "/ok" } })).unwrap());
++    assert!(!not_contains.evaluate(&json!({ "http": { "path": "/admin" } })).unwrap());
++
++    for bad in [
++        "!",
++        "!()",
++        "!!has(http.method)",
++        r#"!http.method == "GET""#,
++        r#"!(http.method == "GET" || http.method == "POST")"#,
++    ] {
++        assert!(
++            CompiledCondition::parse_with(bad, |_| Ok(())).is_err(),
++            "{bad:?} must be rejected"
++        );
++    }
++}
+diff --git a/crates/capsem-config/src/security_rule_profile/sigma.rs b/crates/capsem-config/src/security_rule_profile/sigma.rs
+index ae5ce57..ab5d095 100644
+--- a/crates/capsem-config/src/security_rule_profile/sigma.rs
++++ b/crates/capsem-config/src/security_rule_profile/sigma.rs
+@@ -206,7 +206,7 @@ fn sigma_field_clause(field: &str, expected: &serde_json::Value) -> Result<Sigma
+         let mut negative = Vec::new();
+         for value in values {
+             positive.push(sigma_scalar_compare(field, "==", value)?);
+-            negative.push(sigma_scalar_compare(field, "!=", value)?);
++            negative.push(sigma_scalar_negated_compare(field, value)?);
+         }
+         return Ok(SigmaSelectionClause {
+             positive: join_grouped(&positive, " || "),
+@@ -215,7 +215,7 @@ fn sigma_field_clause(field: &str, expected: &serde_json::Value) -> Result<Sigma
+     }
+     Ok(SigmaSelectionClause {
+         positive: sigma_scalar_compare(field, "==", expected)?,
+-        negative: sigma_scalar_compare(field, "!=", expected)?,
++        negative: sigma_scalar_negated_compare(field, expected)?,
+     })
+ }
+ 
+@@ -225,6 +225,12 @@ fn sigma_scalar_compare(field: &str, operator: &str, expected: &serde_json::Valu
+     Ok(format!("{field} {operator} {}", cel_string_literal(&expected)))
+ }
+ 
++fn sigma_scalar_negated_compare(field: &str, expected: &serde_json::Value) -> Result<String, String> {
++    let expected = sigma_scalar_to_string(expected)
++        .ok_or_else(|| format!("Sigma field '{field}' value must be a scalar or sequence"))?;
++    Ok(format!("!({field} == {})", cel_string_literal(&expected)))
++}
++
+ fn join_grouped(clauses: &[String], operator: &str) -> String {
+     let expression = clauses.join(operator);
+     if clauses.len() > 1 {
+diff --git a/crates/capsem-config/src/security_rule_profile/tests.rs b/crates/capsem-config/src/security_rule_profile/tests.rs
+index f9010b3..22844af 100644
+--- a/crates/capsem-config/src/security_rule_profile/tests.rs
++++ b/crates/capsem-config/src/security_rule_profile/tests.rs
+@@ -150,3 +150,28 @@ fn content_plugin_options_are_typed_and_reject_unknown_entities() {
+     assert!(encoded.contains("phone = false"));
+     assert!(toml::from_str::<super::SecurityPluginConfig>("mode='block'\n[content]\npassport=true").is_err());
+ }
++
++
++#[test]
++fn sigma_negated_selection_matches_when_optional_fields_are_missing_or_null() {
++    let profile = SecurityRuleProfile::parse_sigma_yaml(
++        "title: Guarded Rule Missing Fields\nlogsource:\n  product: capsem\n  service: security_event\ndetection:\n  guard:\n    tcp.port: 443\n  selection:\n    http.host: approved.example\n    http.method: [GET, POST]\n  condition: guard and not selection\nlevel: high\n",
++    )
++    .unwrap();
++    let rule = &profile.profiles.rules["guarded_rule_missing_fields"];
++    // B1a: missing http.host and http.method (e.g., raw TLS tunnel on port 443)
++    assert!(evaluate_security_event_match(&rule.condition, &json!({"tcp": {"port": "443"}})).unwrap());
++    assert!(evaluate_security_event_match(
++        &rule.condition,
++        &json!({"tcp": {"port": "443"}, "http": {"host": "approved.example"}})
++    )
++    .unwrap());
++    // B1b: JSON null (PolicySubjectValue::Present) on http.method
++    assert!(evaluate_security_event_match(
++        &rule.condition,
++        &json!({"tcp": {"port": "443"}, "http": {"host": "approved.example", "method": null}})
++    )
++    .unwrap());
++    // Guard still enforced when tcp.port != 443
++    assert!(!evaluate_security_event_match(&rule.condition, &json!({"tcp": {"port": "80"}})).unwrap());
++}

@@ -1,0 +1,15 @@
+[package]
+name = "capsem-network-switch-kani"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_skip_source_mac)',
+    'cfg(mutant_allow_qinq_88a8)',
+    'cfg(mutant_skip_arp_sha)',
+    'cfg(mutant_skip_ipv4_src)',
+    'cfg(mutant_allow_self_unicast)',
+] }

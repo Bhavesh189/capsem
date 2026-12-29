@@ -1,0 +1,9 @@
+name = "cel_dnf_sigma"
+defaultTargets = ["CelDnfSigma", "cel_oracle"]
+
+[[lean_lib]]
+name = "CelDnfSigma"
+
+[[lean_exe]]
+name = "cel_oracle"
+root = "CelDnfSigma.Oracle"

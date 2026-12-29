@@ -1,0 +1,13 @@
+[package]
+name = "capsem-ledger-grounding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+capsem-proto = { path = "../../../../capsem/crates/capsem-proto" }
+capsem-ledger-kani = { path = "../kani-harnesses" }
+sha2 = "0.10"
+
+[dev-dependencies]
+proptest = "1"

@@ -1,0 +1,206 @@
+diff --git a/crates/capsem-config/src/condition.rs b/crates/capsem-config/src/condition.rs
+index 6306147f5..646dcecf2 100644
+--- a/crates/capsem-config/src/condition.rs
++++ b/crates/capsem-config/src/condition.rs
+@@ -1,12 +1,30 @@
++// Only for `verus_keep_ghost`, which plain rustc never sets.
++#![allow(unexpected_cfgs)]
++
++#[cfg(verus_keep_ghost)]
++use vstd::prelude::*;
++
+ use crate::types::PolicySubject;
+ 
+ // Grouped alternatives compile into disjunctions. Bound their cross product
+ // before cloning atoms: a short imported rule can otherwise exhaust the host.
++#[cfg_attr(verus_keep_ghost, verus_verify)]
+ const MAX_COMPILED_CLAUSES: usize = 1024;
++#[cfg_attr(verus_keep_ghost, verus_verify)]
+ const MAX_COMPILED_ATOMS: usize = 16 * 1024;
+ 
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(returns complexity_within_limits(clauses, atoms)))]
++const fn complexity_within_limits(clauses: usize, atoms: usize) -> bool {
++    clauses <= MAX_COMPILED_CLAUSES && atoms <= MAX_COMPILED_ATOMS
++}
++
++#[cfg_attr(verus_keep_ghost, verus_spec(res =>
++    ensures
++        res.is_ok() <==> complexity_within_limits(clauses, atoms),
++))]
+ fn check_complexity(clauses: usize, atoms: usize) -> Result<(), String> {
+-    if clauses > MAX_COMPILED_CLAUSES || atoms > MAX_COMPILED_ATOMS {
++    if !complexity_within_limits(clauses, atoms) {
+         Err("policy condition is too complex after expanding grouped alternatives".into())
+     } else {
+         Ok(())
+diff --git a/crates/capsem-core/src/security_engine/rule_decision.rs b/crates/capsem-core/src/security_engine/rule_decision.rs
+index 86f812b36..bcfe7c6ae 100644
+--- a/crates/capsem-core/src/security_engine/rule_decision.rs
++++ b/crates/capsem-core/src/security_engine/rule_decision.rs
+@@ -1,7 +1,55 @@
+ //! How a matched rule becomes an enforcement decision: which rule enforces,
+ //! what decision it requests, and the enforcement it produces.
++// Only for `verus_keep_ghost`, which plain rustc never sets.
++#![allow(unexpected_cfgs)]
++
+ use super::*;
++#[cfg(verus_keep_ghost)]
++use vstd::prelude::*;
++
++#[cfg(verus_keep_ghost)]
++verus! {
++    #[verifier::external_type_specification]
++    pub struct ExSecurityRuleAction(capsem_config::SecurityRuleAction);
++
++    #[verifier::external_type_specification]
++    pub struct ExSecurityDecisionKind(crate::security_engine::SecurityDecisionKind);
++
++    #[verifier::external_type_specification]
++    pub struct ExLoggedSecurityDecisionStage(LoggedSecurityDecisionStage);
++
++    #[verifier::external_type_specification]
++    pub struct ExSecurityEnforcementAction(crate::security_engine::SecurityEnforcementAction);
++
++    #[verifier::external_type_specification]
++    pub struct ExRuntimeSecurityEventType(crate::security_engine::RuntimeSecurityEventType);
++
++    pub open spec fn decision_rank(kind: SecurityDecisionKind) -> nat {
++        match kind {
++            SecurityDecisionKind::Allow => 0,
++            SecurityDecisionKind::Ask => 1,
++            SecurityDecisionKind::Block => 2,
++        }
++    }
+ 
++    pub open spec fn enforcement_rank(action: SecurityEnforcementAction) -> nat {
++        match action {
++            SecurityEnforcementAction::Allow => 0,
++            SecurityEnforcementAction::Ask => 1,
++            SecurityEnforcementAction::Block => 2,
++        }
++    }
++}
++
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        out == requested_decision_for_rule(action),
++        (action == SecurityRuleAction::Block) <==> (out == SecurityDecisionKind::Block),
++        (action == SecurityRuleAction::Ask) <==> (out == SecurityDecisionKind::Ask),
++        (action != SecurityRuleAction::Block && action != SecurityRuleAction::Ask)
++            <==> (out == SecurityDecisionKind::Allow),
++))]
+ pub(super) fn requested_decision_for_rule(action: SecurityRuleAction) -> SecurityDecisionKind {
+     match action {
+         SecurityRuleAction::Allow
+@@ -13,6 +61,15 @@ pub(super) fn requested_decision_for_rule(action: SecurityRuleAction) -> Securit
+     }
+ }
+ 
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        (action == SecurityRuleAction::Preprocess)
++            <==> (out == LoggedSecurityDecisionStage::Preprocess),
++        (action == SecurityRuleAction::Rewrite)
++            <==> (out == LoggedSecurityDecisionStage::Rewrite),
++        (action == SecurityRuleAction::Postprocess)
++            <==> (out == LoggedSecurityDecisionStage::Postprocess),
++))]
+ pub(super) fn decision_stage_for_rule(action: SecurityRuleAction) -> LoggedSecurityDecisionStage {
+     match action {
+         SecurityRuleAction::Preprocess => LoggedSecurityDecisionStage::Preprocess,
+@@ -36,38 +93,75 @@ pub(super) fn selected_enforcement_rule<'a>(
+ /// `ask` or `block` mode has to be able to raise an allowing rule verdict. The
+ /// merge behind `decision.effective` is escalate-only, so this can only ever
+ /// tighten the decision -- a plugin cannot talk a blocking rule down to allow.
+-pub(super) fn apply_event_decision_to_enforcement(
+-    event: &SecurityEvent,
+-    enforcement: &mut SecurityEnforcementDecision,
++#[cfg_attr(verus_keep_ghost, verus_spec(
++    ensures
++        enforcement_rank(*final(action)) >= enforcement_rank(*old(action)),
++        enforcement_rank(*final(action)) >= decision_rank(effective),
++        *old(action) == SecurityEnforcementAction::Block
++            ==> *final(action) == SecurityEnforcementAction::Block,
++        effective == SecurityDecisionKind::Block
++            ==> *final(action) == SecurityEnforcementAction::Block,
++))]
++fn escalate_enforcement_action(
++    effective: SecurityDecisionKind,
++    action: &mut SecurityEnforcementAction,
+ ) {
+-    match event.decision.effective {
+-        SecurityDecisionKind::Block => enforcement.action = SecurityEnforcementAction::Block,
++    match effective {
++        SecurityDecisionKind::Block => *action = SecurityEnforcementAction::Block,
+         SecurityDecisionKind::Ask => {
+-            if matches!(enforcement.action, SecurityEnforcementAction::Allow) {
+-                enforcement.action = SecurityEnforcementAction::Ask;
++            if matches!(*action, SecurityEnforcementAction::Allow) {
++                *action = SecurityEnforcementAction::Ask;
+             }
+         }
+         SecurityDecisionKind::Allow => {}
+     }
+ }
+ 
+-pub(super) fn requested_boundary_decision(
+-    rule: Option<&CompiledSecurityRule>,
++pub(super) fn apply_event_decision_to_enforcement(
++    event: &SecurityEvent,
++    enforcement: &mut SecurityEnforcementDecision,
++) {
++    escalate_enforcement_action(event.decision.effective, &mut enforcement.action);
++}
++
++#[cfg_attr(verus_keep_ghost, verus_verify(dual_spec))]
++#[cfg_attr(verus_keep_ghost, verus_spec(returns is_network_boundary(kind)))]
++const fn is_network_boundary(kind: RuntimeSecurityEventType) -> bool {
++    matches!(
++        kind,
++        RuntimeSecurityEventType::NetworkConnect | RuntimeSecurityEventType::NetworkProbe
++    )
++}
++
++#[cfg_attr(verus_keep_ghost, verus_spec(out =>
++    ensures
++        match rule_action {
++            Some(action) => out == requested_decision_for_rule(action),
++            None => if is_network_boundary(kind) {
++                out == SecurityDecisionKind::Block
++            } else {
++                out == SecurityDecisionKind::Allow
++            },
++        },
++))]
++fn requested_boundary_decision_for_action(
++    rule_action: Option<SecurityRuleAction>,
+     kind: RuntimeSecurityEventType,
+ ) -> SecurityDecisionKind {
+-    match rule {
+-        Some(rule) => requested_decision_for_rule(rule.action),
+-        None if matches!(
+-            kind,
+-            RuntimeSecurityEventType::NetworkConnect | RuntimeSecurityEventType::NetworkProbe
+-        ) =>
+-        {
+-            SecurityDecisionKind::Block
+-        }
++    match rule_action {
++        Some(action) => requested_decision_for_rule(action),
++        None if is_network_boundary(kind) => SecurityDecisionKind::Block,
+         None => SecurityDecisionKind::Allow,
+     }
+ }
+ 
++pub(super) fn requested_boundary_decision(
++    rule: Option<&CompiledSecurityRule>,
++    kind: RuntimeSecurityEventType,
++) -> SecurityDecisionKind {
++    requested_boundary_decision_for_action(rule.map(|rule| rule.action), kind)
++}
++
+ pub(super) fn security_enforcement_decision(
+     rule: Option<&CompiledSecurityRule>,
+     event: &mut SecurityEvent,

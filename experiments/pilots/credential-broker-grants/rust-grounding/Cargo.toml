@@ -1,0 +1,42 @@
+[package]
+name = "capsem-c04-grounding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+capsem-config = { path = "../../../../capsem/crates/capsem-config" }
+capsem-core = { path = "../../../../capsem/crates/capsem-core" }
+capsem-credentials = { path = "../../../../capsem/crates/capsem-credentials" }
+capsem-foundation = { path = "../../../../capsem/crates/capsem-foundation" }
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "=1.53.3", features = ["rt", "macros", "sync", "time"] }
+toml = "0.8"
+url = "2"
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+
+[patch.crates-io]
+vte = { path = "../../../../capsem/third_party/rust/vte" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.capsem-config]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+

@@ -1,0 +1,18 @@
+[package]
+name = "capsem-lean-differential-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+capsem-config = { path = "../../../../capsem/crates/capsem-config" }
+capsem-core = { path = "../../../../capsem/crates/capsem-core" }
+capsem-logger = { path = "../../../../capsem/crates/capsem-logger" }
+capsem-proto = { path = "../../../../capsem/crates/capsem-proto" }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+proptest = "1"
+
+[patch.crates-io]
+vte = { path = "../../../../capsem/third_party/rust/vte" }

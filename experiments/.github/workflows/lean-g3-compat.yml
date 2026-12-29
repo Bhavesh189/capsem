@@ -1,0 +1,71 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Lean Toolchain, Module & Anti-Cheat Proof Gates
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.lean'
+      - 'starter-rule-decision/**'
+      - 'pilots/cel-dnf-sigma/**'
+      - 'pilots/lean-cabi-oracle/**'
+      - 'probes/alternatives-shootout/lean-oracle/**'
+      - 'scripts/check_lean_proof_gates.py'
+      - 'scripts/check_lean_g3_compat.sh'
+      - '.github/workflows/lean-g3-compat.yml'
+  pull_request:
+    paths:
+      - '**.lean'
+      - 'starter-rule-decision/**'
+      - 'pilots/cel-dnf-sigma/**'
+      - 'pilots/lean-cabi-oracle/**'
+      - 'probes/alternatives-shootout/lean-oracle/**'
+      - 'scripts/check_lean_proof_gates.py'
+      - 'scripts/check_lean_g3_compat.sh'
+      - '.github/workflows/lean-g3-compat.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  lean-compat:
+    name: Dual Toolchain (v4.36.0 + v4.33.1), Module, Anti-Cheat & Kernel Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install elan & pinned Lean toolchains
+        run: |
+          ELAN_VERSION="v4.5.0"
+          ELAN_ARCHIVE="elan-x86_64-unknown-linux-gnu.tar.gz"
+          ELAN_SHA256="797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -sSfL -o "$tmp/$ELAN_ARCHIVE" \
+            "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${ELAN_ARCHIVE}"
+          echo "${ELAN_SHA256}  ${tmp}/${ELAN_ARCHIVE}" | sha256sum -c -
+          tar -xzf "$tmp/$ELAN_ARCHIVE" -C "$tmp"
+          chmod +x "$tmp/elan-init"
+          "$tmp/elan-init" -y --no-modify-path --default-toolchain leanprover/lean4:v4.36.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.33.1
+          "$HOME/.elan/bin/elan" toolchain list
+
+      - name: Run dual-toolchain, anti-cheat, #guard_msgs, nanoda/comparator & mutant checks
+        run: ./scripts/check_lean_g3_compat.sh

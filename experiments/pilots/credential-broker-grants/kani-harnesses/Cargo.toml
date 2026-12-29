@@ -1,0 +1,19 @@
+[package]
+name = "capsem-c04-kani-harnesses"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(kani)',
+    'cfg(check_unfixed_b3)',
+    'cfg(mutant_grant_ignore_runtime_id)',
+    'cfg(mutant_grant_skip_generation_check)',
+    'cfg(mutant_grant_skip_lock2_recheck)',
+    'cfg(mutant_rebind_keep_old_handle)',
+    'cfg(mutant_admission_single_snapshot_or_id_only)',
+    'cfg(mutant_host_allow_nodot_suffix)',
+    'cfg(mutant_broker_all_provider_fallback)',
+    'cfg(mutant_b3_unfixed_encoder_only)',
+] }

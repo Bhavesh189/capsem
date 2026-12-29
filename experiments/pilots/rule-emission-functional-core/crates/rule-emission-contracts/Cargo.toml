@@ -1,0 +1,10 @@
+[package]
+name = "rule-emission-contracts"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency Rust functional-core model of Capsem plan_rule_rows with Verus #[cfg_attr(verus_keep_ghost, ...)] contracts and 0-LoC TCB."
+
+# Intentionally empty: plain `cargo build` / `cargo test` / `cargo clippy`
+# pull zero Verus crates.
+[dependencies]

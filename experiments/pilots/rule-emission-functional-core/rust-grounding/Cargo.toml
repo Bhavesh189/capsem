@@ -1,0 +1,41 @@
+[package]
+name = "rule-emission-grounding"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Live differential proptest grounding between rule-emission-contracts and Capsem security_engine."
+
+[features]
+patched-capsem = []
+
+[dependencies]
+capsem-config = { path = "../../../../capsem/crates/capsem-config" }
+capsem-core = { path = "../../../../capsem/crates/capsem-core" }
+capsem-logger = { path = "../../../../capsem/crates/capsem-logger" }
+capsem-proto = { path = "../../../../capsem/crates/capsem-proto" }
+http = "1"
+rule-emission-contracts = { path = "../crates/rule-emission-contracts" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+
+[patch.crates-io]
+vte = { path = "../../../../capsem/third_party/rust/vte" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.capsem-config]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3

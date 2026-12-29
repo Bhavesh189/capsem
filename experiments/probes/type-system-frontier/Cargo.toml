@@ -1,0 +1,10 @@
+[package]
+name = "type_system_frontier"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Track 1 empirical probe: Rust type-system-first hardening & formal prover frontier on Capsem"
+
+[lib]
+name = "type_system_frontier"
+path = "src/lib.rs"

@@ -1,0 +1,12 @@
+[package]
+name = "kani-host-state-probe"
+version = "0.1.0"
+edition = "2024"
+description = "C-07 Kani 0.68.0 probe on HostState DAG, message phase isolation & bounded control ring vs B5 .clear()"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(kani)',
+    'cfg(mutant_c07_allow_stopped_to_running)',
+    'cfg(mutant_c07_guest_file_in_handshaking)',
+] }

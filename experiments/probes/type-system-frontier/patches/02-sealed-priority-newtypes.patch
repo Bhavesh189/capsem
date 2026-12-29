@@ -1,0 +1,430 @@
+diff --git a/crates/capsem-admin/src/config_checks.rs b/crates/capsem-admin/src/config_checks.rs
+index 038097a5d7..504af6993c 100644
+--- a/crates/capsem-admin/src/config_checks.rs
++++ b/crates/capsem-admin/src/config_checks.rs
+@@ -116,7 +116,7 @@ pub(super) fn compiled_rule_report(rule: &CompiledSecurityRule) -> CompiledRuleR
+         name: rule.name.clone(),
+         action: rule.action.as_str(),
+         detection_level: rule.detection_level.map(|level| level.as_str()),
+-        priority: rule.priority,
++        priority: rule.priority.as_i32(),
+         condition: rule.condition.clone(),
+         reason: rule.reason.clone(),
+         corp_locked: rule.corp_locked,
+diff --git a/crates/capsem-config/src/security_rule_profile/priority.rs b/crates/capsem-config/src/security_rule_profile/priority.rs
+new file mode 100644
+index 0000000000..0ec0e786f0
+--- /dev/null
++++ b/crates/capsem-config/src/security_rule_profile/priority.rs
+@@ -0,0 +1,221 @@ mod sealed {
++use std::cmp::Ordering;
++
++use serde::{Serialize, Serializer};
++
++use super::{
++    SecurityRulePriority, SecurityRuleSource, CORP_PRIORITY_MAX, CORP_PRIORITY_MIN,
++    DEFAULT_RULE_PRIORITY, USER_PRIORITY_MAX, USER_PRIORITY_MIN,
++};
++
++mod sealed {
++    pub trait Sealed {}
++}
++
++/// Sealed marker trait implemented strictly for the three priority-band newtypes.
++pub trait PriorityBand: sealed::Sealed + Copy + Eq + Ord {
++    fn as_i32(self) -> i32;
++}
++
++/// Corporate priority band (`-1000..=-10`). Private inner field enforces band membership.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct CorpPriority(i32);
++
++impl sealed::Sealed for CorpPriority {}
++impl PriorityBand for CorpPriority {
++    fn as_i32(self) -> i32 {
++        self.0
++    }
++}
++
++impl CorpPriority {
++    pub const MIN: Self = Self(CORP_PRIORITY_MIN);
++    pub const MAX: Self = Self(CORP_PRIORITY_MAX);
++
++    pub fn try_new(rule_name: &str, priority: i32) -> Result<Self, String> {
++        if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++            return Err(format!(
++                "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++            ));
++        }
++        if priority <= CORP_PRIORITY_MAX {
++            Ok(Self(priority))
++        } else {
++            Err(format!("rule '{rule_name}' corp priority {priority} must be <= -10"))
++        }
++    }
++
++    pub const fn get(self) -> i32 {
++        self.0
++    }
++}
++
++/// User, profile, and provider priority band (`10..=1000`). Private inner field enforces band membership.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub struct UserPriority(i32);
++
++impl sealed::Sealed for UserPriority {}
++impl PriorityBand for UserPriority {
++    fn as_i32(self) -> i32 {
++        self.0
++    }
++}
++
++impl UserPriority {
++    pub const MIN: Self = Self(USER_PRIORITY_MIN);
++    pub const MAX: Self = Self(USER_PRIORITY_MAX);
++
++    pub fn try_new(rule_name: &str, priority: i32) -> Result<Self, String> {
++        if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++            return Err(format!(
++                "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++            ));
++        }
++        if priority < 0 {
++            Err(format!(
++                "rule '{rule_name}' user/plugin priority {priority} cannot use negative priority"
++            ))
++        } else if priority >= USER_PRIORITY_MIN {
++            Ok(Self(priority))
++        } else {
++            Err(format!(
++                "rule '{rule_name}' user/plugin priority {priority} must be >= 10"
++            ))
++        }
++    }
++
++    pub const fn get(self) -> i32 {
++        self.0
++    }
++}
++
++/// Built-in and named-default priority singleton (`1001`).
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
++pub struct DefaultPriority(());
++
++impl sealed::Sealed for DefaultPriority {}
++impl PriorityBand for DefaultPriority {
++    fn as_i32(self) -> i32 {
++        DEFAULT_RULE_PRIORITY
++    }
++}
++
++impl DefaultPriority {
++    pub const VALUE: Self = Self(());
++
++    pub const fn get(self) -> i32 {
++        DEFAULT_RULE_PRIORITY
++    }
++}
++
++/// Priority outcomes constructible by a non-corporate source (`User` or `BuiltinDefault`).
++/// `CorpPriority` is absent by construction.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum NonCorpPriority {
++    User(UserPriority),
++    Default(DefaultPriority),
++}
++
++impl NonCorpPriority {
++    pub const fn into_compiled(self) -> CompiledRulePriority {
++        match self {
++            Self::User(p) => CompiledRulePriority::User(p),
++            Self::Default(p) => CompiledRulePriority::Default(p),
++        }
++    }
++}
++
++/// Validated priority across the three disjoint bands (`Corp < User < Default`).
++///
++/// Derived `Ord` orders `Corp(_)` ahead of `User(_)` ahead of `Default(_)` by
++/// variant discriminant before comparing within-band integers, guaranteeing
++/// corporate priority dominance structurally as well as numerically.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
++pub enum CompiledRulePriority {
++    Corp(CorpPriority),
++    User(UserPriority),
++    Default(DefaultPriority),
++}
++
++impl CompiledRulePriority {
++    pub const fn as_i32(self) -> i32 {
++        match self {
++            Self::Corp(p) => p.get(),
++            Self::User(p) => p.get(),
++            Self::Default(p) => p.get(),
++        }
++    }
++
++    pub fn resolve_for_source(
++        rule_name: &str,
++        source: SecurityRuleSource,
++        corp_locked: bool,
++        raw_priority: Option<SecurityRulePriority>,
++    ) -> Result<Self, String> {
++        if corp_locked || matches!(source, SecurityRuleSource::Corp) {
++            if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
++                return Err(format!(
++                    "rule '{rule_name}' corp priority cannot use named default priority"
++                ));
++            }
++            let raw = raw_priority.map_or(CORP_PRIORITY_MAX, SecurityRulePriority::resolve);
++            return CorpPriority::try_new(rule_name, raw).map(Self::Corp);
++        }
++
++        Self::resolve_non_corp(rule_name, source, raw_priority).map(NonCorpPriority::into_compiled)
++    }
++
++    pub fn resolve_non_corp(
++        rule_name: &str,
++        source: SecurityRuleSource,
++        raw_priority: Option<SecurityRulePriority>,
++    ) -> Result<NonCorpPriority, String> {
++        if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
++            return Ok(NonCorpPriority::Default(DefaultPriority::VALUE));
++        }
++        match source {
++            SecurityRuleSource::BuiltinDefault => match raw_priority {
++                None => Ok(NonCorpPriority::Default(DefaultPriority::VALUE)),
++                Some(explicit) => {
++                    let priority = explicit.resolve();
++                    if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
++                        return Err(format!(
++                            "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
++                        ));
++                    }
++                    Err(format!(
++                        "rule '{rule_name}' default priority {priority} must be default"
++                    ))
++                }
++            },
++            SecurityRuleSource::User => {
++                let raw = raw_priority.map_or(USER_PRIORITY_MIN, SecurityRulePriority::resolve);
++                UserPriority::try_new(rule_name, raw).map(NonCorpPriority::User)
++            }
++            SecurityRuleSource::Corp => unreachable!("corp source handled before resolve_non_corp"),
++        }
++    }
++}
++
++impl From<CompiledRulePriority> for i32 {
++    fn from(priority: CompiledRulePriority) -> Self {
++        priority.as_i32()
++    }
++}
++
++impl Serialize for CompiledRulePriority {
++    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        serializer.serialize_i32(self.as_i32())
++    }
++}
++
++impl PartialEq<i32> for CompiledRulePriority {
++    fn eq(&self, other: &i32) -> bool {
++        self.as_i32() == *other
++    }
++}
++
++impl PartialOrd<i32> for CompiledRulePriority {
++    fn partial_cmp(&self, other: &i32) -> Option<Ordering> {
++        Some(self.as_i32().cmp(other))
++    }
++}
+diff --git a/crates/capsem-config/src/security_rule_profile/tests.rs b/crates/capsem-config/src/security_rule_profile/tests.rs
+index f9010b3a42..ba6fe19f0f 100644
+--- a/crates/capsem-config/src/security_rule_profile/tests.rs
++++ b/crates/capsem-config/src/security_rule_profile/tests.rs
+@@ -16,7 +16,7 @@ fn native_approval_user_fixture_compiles_with_the_real_priority_boundary() {
+         .expect("native user rules admitted");
+     assert_eq!(compiled.len(), 3);
+     assert!(compiled.iter().all(|rule| rule.priority == USER_PRIORITY_MIN));
+-    assert!(CORP_PRIORITY_MAX < compiled[0].priority && compiled[0].priority < DEFAULT_RULE_PRIORITY);
++    assert!(CORP_PRIORITY_MAX < compiled[0].priority.as_i32() && compiled[0].priority < DEFAULT_RULE_PRIORITY);
+     for invalid in [-100, 0, USER_PRIORITY_MIN - 1] {
+         let mut rejected = profile.clone();
+         rejected
+@@ -150,3 +150,22 @@ fn content_plugin_options_are_typed_and_reject_unknown_entities() {
+     assert!(encoded.contains("phone = false"));
+     assert!(toml::from_str::<super::SecurityPluginConfig>("mode='block'\n[content]\npassport=true").is_err());
+ }
++
++#[test]
++fn sealed_priority_newtypes_partition_bands_and_order_corp_first() {
++    for raw in -1050..=1050 {
++        let corp = CorpPriority::try_new("test_rule", raw);
++        let user = UserPriority::try_new("test_rule", raw);
++        assert_eq!(corp.is_ok(), (-1000..=-10).contains(&raw));
++        assert_eq!(user.is_ok(), (10..=1000).contains(&raw));
++        assert!(!(corp.is_ok() && user.is_ok()), "bands must be disjoint at {raw}");
++        if (-9..=9).contains(&raw) {
++            assert!(corp.is_err() && user.is_err(), "dead zone {raw} must be uninhabited");
++        }
++    }
++    let weakest_corp = CompiledRulePriority::Corp(CorpPriority::MAX);
++    let strongest_user = CompiledRulePriority::User(UserPriority::MIN);
++    let builtin_default = CompiledRulePriority::Default(DefaultPriority::VALUE);
++    assert!(weakest_corp < strongest_user);
++    assert!(strongest_user < builtin_default);
++}
+diff --git a/crates/capsem-config/src/security_rule_profile.rs b/crates/capsem-config/src/security_rule_profile.rs
+index 9d4290e499..99976999c7 100644
+--- a/crates/capsem-config/src/security_rule_profile.rs
++++ b/crates/capsem-config/src/security_rule_profile.rs
+@@ -6,7 +6,12 @@ mod priority;
+ use crate::types::{default_true, PolicySubject};
+ use crate::validation::{validate_identifier, validate_non_empty, validate_policy_target};
+ 
++mod priority;
+ mod sigma;
++pub use priority::{
++    CompiledRulePriority, CorpPriority, DefaultPriority, NonCorpPriority, PriorityBand,
++    UserPriority,
++};
+ use sigma::SigmaRule;
+ 
+ #[cfg(test)]
+@@ -374,7 +379,7 @@ pub struct CompiledSecurityRule {
+     pub condition: String,
+     compiled_condition: CompiledCondition,
+     pub detection_level: Option<DetectionLevel>,
+-    pub priority: i32,
++    pub priority: CompiledRulePriority,
+     pub corp_locked: bool,
+     pub reason: Option<String>,
+     pub managed: Option<SecurityRuleManagedTarget>,
+@@ -739,13 +744,8 @@ pub fn validate(&self, rule_id: &str) -> Result<(), String> {
+         Ok(())
+     }
+ 
+-    pub fn effective_priority(&self, source: SecurityRuleSource) -> Result<i32, String> {
+-        let priority = self
+-            .priority
+-            .map(SecurityRulePriority::resolve)
+-            .unwrap_or_else(|| source.default_priority(self.corp_locked));
+-        validate_priority_for_source(&self.name, source, self.corp_locked, self.priority, priority)?;
+-        Ok(priority)
++    pub fn effective_priority(&self, source: SecurityRuleSource) -> Result<CompiledRulePriority, String> {
++        CompiledRulePriority::resolve_for_source(&self.name, source, self.corp_locked, self.priority)
+     }
+ 
+     pub fn validate_match(&self) -> Result<(), String> {
+@@ -773,66 +773,7 @@ pub fn matches_security_event<S>(&self, subject: &S) -> Result<bool, String>
+     }
+ }
+ 
+-fn validate_priority_for_source(
+-    rule_name: &str,
+-    source: SecurityRuleSource,
+-    corp_locked: bool,
+-    raw_priority: Option<SecurityRulePriority>,
+-    priority: i32,
+-) -> Result<(), String> {
+-    if raw_priority.is_some_and(SecurityRulePriority::is_named_default) {
+-        if corp_locked || matches!(source, SecurityRuleSource::Corp) {
+-            return Err(format!(
+-                "rule '{rule_name}' corp priority cannot use named default priority"
+-            ));
+-        }
+-        return Ok(());
+-    }
+-    if matches!(source, SecurityRuleSource::BuiltinDefault)
+-        && raw_priority.is_none()
+-        && priority == DEFAULT_RULE_PRIORITY
+-    {
+-        return Ok(());
+-    }
+-
+-    if !(CORP_PRIORITY_MIN..=USER_PRIORITY_MAX).contains(&priority) {
+-        return Err(format!(
+-            "rule '{rule_name}' priority {priority} must be between -1000 and 1000"
+-        ));
+-    }
+-    if corp_locked || matches!(source, SecurityRuleSource::Corp) {
+-        if priority <= CORP_PRIORITY_MAX {
+-            return Ok(());
+-        }
+-        return Err(format!("rule '{rule_name}' corp priority {priority} must be <= -10"));
+-    }
+-
+-    match source {
+-        SecurityRuleSource::BuiltinDefault => {
+-            if priority == DEFAULT_RULE_PRIORITY {
+-                Ok(())
+-            } else {
+-                Err(format!(
+-                    "rule '{rule_name}' default priority {priority} must be default"
+-                ))
+-            }
+-        }
+-        SecurityRuleSource::User => {
+-            if priority < 0 {
+-                Err(format!(
+-                    "rule '{rule_name}' user/plugin priority {priority} cannot use negative priority"
+-                ))
+-            } else if priority >= USER_PRIORITY_MIN {
+-                Ok(())
+-            } else {
+-                Err(format!(
+-                    "rule '{rule_name}' user/plugin priority {priority} must be >= 10"
+-                ))
+-            }
+-        }
+-        SecurityRuleSource::Corp => unreachable!("corp source handled above"),
+-    }
+-}
++
+ 
+ fn validate_rule_group(namespace: &str, group: &SecurityRuleGroup) -> Result<(), String> {
+     for (rule_key, rule) in &group.rules {
+diff --git a/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs b/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
+index 1d78154b0b..2fbec24c7e 100644
+--- a/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
++++ b/crates/capsem-core/src/net/policy_config/security_rule_profile/tests.rs
+@@ -445,7 +445,7 @@ fn compiled_rule_set_evaluates_once_over_security_event() {
+         evaluation
+             .enforcement_rules()
+             .iter()
+-            .map(|rule| (rule.action, rule.priority))
++            .map(|rule| (rule.action, rule.priority.as_i32()))
+             .collect::<Vec<_>>(),
+         vec![
+             (SecurityRuleAction::Block, -10),
+@@ -865,7 +865,7 @@ fn specific_rules_win_before_default_catchalls_on_same_event() {
+         evaluation
+             .enforcement_rules()
+             .iter()
+-            .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority))
++            .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority.as_i32()))
+             .collect::<Vec<_>>(),
+         vec![
+             (
+diff --git a/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs b/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
+index 76f42985bc..0af45385ee 100644
+--- a/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
++++ b/crates/capsem-core/src/net/policy_config/tests/provider_security_rules.rs
+@@ -344,7 +344,7 @@ fn merged_policies_compile_profile_and_corp_security_rules() {
+         .security_rules
+         .rules()
+         .iter()
+-        .map(|rule| (rule.rule_id.as_str(), rule.priority))
++        .map(|rule| (rule.rule_id.as_str(), rule.priority.as_i32()))
+         .collect();
+ 
+     assert!(ids.contains(&("profiles.rules.skill_loaded", 10)));
+@@ -384,7 +384,7 @@ fn integration_corp_rule_beats_profile_default_allow_for_deny_target() {
+     let enforcement_rules: Vec<_> = evaluation
+         .enforcement_rules()
+         .into_iter()
+-        .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority))
++        .map(|rule| (rule.rule_id.as_str(), rule.action, rule.priority.as_i32()))
+         .collect();
+ 
+     assert_eq!(
