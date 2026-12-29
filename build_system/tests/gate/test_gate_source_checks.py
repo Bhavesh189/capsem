@@ -259,8 +259,12 @@ def test_python_suppressions_and_exclusions_cannot_grow_unnoticed() -> None:
         budget.ruff_per_file_ignore
     )
     assert "exclude" not in ruff
-    # The vendored rmcp tests are covered by the upstream provenance guard.
-    assert ruff.get("extend-exclude", []) == ["third_party/rust/rmcp/tests/test_with_python"]
+    # The vendored rmcp tests are covered by the upstream provenance guard, and
+    # standalone experimental pilots/probes under experiments/ stay outside product lint.
+    assert ruff.get("extend-exclude", []) == [
+        "experiments",
+        "third_party/rust/rmcp/tests/test_with_python",
+    ]
     assert "exclude" not in ty
 
 

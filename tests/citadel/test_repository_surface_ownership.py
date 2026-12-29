@@ -43,6 +43,7 @@ EXPECTED_TARGETS = frozenset(
         "benchmarks/helpers/",
         "config/",
         "crates/",
+        "experiments/",
         "guest/",
         "images/",
         "integrations/",

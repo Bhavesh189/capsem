@@ -33,6 +33,7 @@ APPROVED_DIRECTORIES = frozenset(
         "build_system",
         "config",
         "crates",
+        "experiments",  # Formal analysis pilots and probes; repository_surface_ownership.toml owns the surface.
         "guest",
         "images",
         "integrations",

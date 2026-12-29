@@ -52,7 +52,7 @@ KNOWN_DIRECTORIES = frozenset(
         "config",
         "crates",
         "data",
-        "docker",
+        "docker", "experiments",
         "guest",
         "images",
         "integrations",
@@ -138,7 +138,7 @@ SHARED_ROOTS = frozenset(
         "sprints",
         "integrations",
         "tests",
-        "tmp",
+        "tmp", "experiments",
     }
 )
 BUILD_SYSTEM_SUBTREES = frozenset({"builder", "docker", "packaging", "scripts", "tests"})

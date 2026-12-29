@@ -327,3 +327,15 @@ ci = ["fast-gate", "test", "pr-gate"]
 coverage = "codecov inspect-ai flag; 90 percent line and branch floor"
 debt = "none: standalone integration package"
 reason = "First-party framework integrations (Inspect AI sandbox provider) live under integrations/ and depend on the gateway SDK."
+
+[[surface]]
+id = "experiments"
+state = "retained"
+current = ["experiments/"]
+targets = ["experiments/"]
+lint = ["fast.audit.source-syntax", "fast.audit.markdown", "fast.audit.shell", "fast.citadel"]
+tests = ["tests/citadel/test_repository_root_ownership.py", "tests/citadel/test_repository_surface_ownership.py"]
+ci = ["fast-gate", "test-linux", "test", "test-install", "docs-build", "site-build", "release-site-build", "pr-gate"]
+coverage = "not-applicable: standalone experimental formal analysis pilots and probes live outside product runtime coverage"
+debt = "tests/citadel/repository_path_debt.toml"
+reason = "Standalone experimental formal analysis pilots and probes live under experiments/ on this scratch branch and stay outside product runtime and release surfaces."

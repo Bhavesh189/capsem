@@ -22,7 +22,9 @@ legacy_reference_count = 203
 # helper root recorded by repository surface ownership.
 # The Linux Rust base copies the security docs needed by compile-time include
 # paths; its guard records the same owned input.
-legacy_reference_sha256 = "dde565d8b2369f0f0a12966db9487f59125fcaec7deb51864ddd054148788a06"
+# Scratch branch adds experiments to python_source_roots in python_boundary_debt.toml
+# (same line carries "benchmarks", changing only the digest; count stays 203).
+legacy_reference_sha256 = "36747846ad6d9f1fd1c793542381015daa5654efd5738808dad69ccb61f773e0"
 
 # PR372 adds the docs CI surface labels and the owned MCP-reference output path;
 # the Python source-root inventory adds skills. A028 records the exact diff.

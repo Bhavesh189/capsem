@@ -204,7 +204,7 @@ KANI_HARNESSES=(
   kani_c07_host_state_dag_and_sink
   kani_c07_message_phase_isolation
 )
-KANI_PIDS=($P1 $P2 $P3 $P4 $P5 $P6 $P7)
+KANI_PIDS=("$P1" "$P2" "$P3" "$P4" "$P5" "$P6" "$P7")
 for i in "${!KANI_HARNESSES[@]}"; do
   h="${KANI_HARNESSES[$i]}"
   if ! wait "${KANI_PIDS[$i]}"; then

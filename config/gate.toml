@@ -4099,6 +4099,18 @@ where = "web/marketing/public/install.sh"
 subject = "return 0"
 reason = "a trap handler returning success on a path where the failure has already been reported"
 
+[[boundary.discarded_verdicts]]
+digest = "c020933bbaa9"
+where = "experiments/probes/type-system-frontier/scripts/check.sh"
+subject = "git -C $CAPSEM_REPO worktree prune"
+reason = "best-effort worktree metadata cleanup after removing a temporary probe worktree"
+
+[[boundary.discarded_verdicts]]
+digest = "f34f1735e7a8"
+where = "experiments/probes/alternatives-shootout/scripts/check.sh"
+subject = "git -C $CAPSEM_ROOT worktree prune"
+reason = "best-effort worktree metadata cleanup after removing a temporary probe worktree"
+
 [sdk_python]
 project = "sdk/python"
 manifest = "sdk/python/pyproject.toml"

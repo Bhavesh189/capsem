@@ -25,6 +25,9 @@ EXCLUDED = (
     "CHANGELOG.md",
     "build_system/tests/cache/",
     "config/cache.toml",
+    # Standalone formal analysis pilots and probes keep isolated build outputs
+    # outside Capsem's product cache root.
+    "experiments/",
     "tests/citadel/test_cache_root_boundary.py",
 )
 
